@@ -133,10 +133,17 @@ func sunApparentLongitude(T float64) float64 {
 	return mod360(L0 + C - 0.00569 - 0.00478*sind(omega))
 }
 
+// centuries is Julian centuries of TT from J2000 at a UT Julian day.
+func centuries(jd float64) float64 { return (jd + deltaT(jd)/86400 - jdJ2000) / 36525 }
+
+func moonApparentLongitude(T float64) float64 {
+	return mod360(moonGeometricLongitude(T) + nutationLongitude(T))
+}
+
 // positions returns the apparent ecliptic longitudes of the Moon and Sun at a UT Julian day.
 func positions(jd float64) (moon, sun float64) {
-	T := (jd + deltaT(jd)/86400 - jdJ2000) / 36525
-	return mod360(moonGeometricLongitude(T) + nutationLongitude(T)), sunApparentLongitude(T)
+	T := centuries(jd)
+	return moonApparentLongitude(T), sunApparentLongitude(T)
 }
 
 func elongation(jd float64) float64 {
@@ -144,13 +151,12 @@ func elongation(jd float64) float64 {
 	return mod360(moon - sun)
 }
 
-// crossing returns the instant near jd at which the elongation equals target.
-// The elongation rises monotonically (the Moon outruns the Sun by 10–15° a
-// day), so within half a cycle of jd the root is unique and the secant
-// method, on the wrapped difference, converges to it.
-func crossing(jd, target float64) float64 {
-	f := func(x float64) float64 { return wrap180(elongation(x) - target) }
-	x0, x1 := jd, jd+wrap180(target-elongation(jd))/meanRate
+// root finds where f, a wrapped angular difference in degrees, is zero near
+// jd. Every f passed here rises monotonically at roughly rate degrees a day
+// and has one zero within the reach of the first step, so the secant method
+// converges to it; it stops at 1e-6 day (0.09 s).
+func root(f func(float64) float64, jd, rate float64) float64 {
+	x0, x1 := jd, jd-f(jd)/rate
 	f0, f1 := f(x0), f(x1)
 	for range 50 {
 		if f1 == f0 {
@@ -158,11 +164,18 @@ func crossing(jd, target float64) float64 {
 		}
 		x0, x1 = x1, x1-f1*(x1-x0)/(f1-f0)
 		f0, f1 = f1, f(x1)
-		if math.Abs(x1-x0) < 1e-6 { // 0.09 s
+		if math.Abs(x1-x0) < 1e-6 {
 			break
 		}
 	}
 	return x1
+}
+
+// crossing returns the instant near jd at which the elongation equals target.
+// The elongation rises monotonically (the Moon outruns the Sun by 10–15° a
+// day), so within half a cycle of jd the root is unique.
+func crossing(jd, target float64) float64 {
+	return root(func(x float64) float64 { return wrap180(elongation(x) - target) }, jd, meanRate)
 }
 
 // nextCrossing is the first instant strictly after jd with the given elongation.

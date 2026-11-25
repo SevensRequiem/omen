@@ -22,7 +22,7 @@ divination
 | `omen iching [-m METHOD]` | cast a hexagram with its changing lines and relating hexagram. `METHOD` is `coins` (default) or `yarrow` | yes |
 | `omen runes [-n COUNT] [--upright]` | draw 1 to 9 Elder Futhark runes, no repeats. with 3, they read as Urd, Verdandi and Skuld | yes |
 | `omen geomancy` | cast the sixteen figures and the shield | yes |
-| `omen moon [DATE] [--south]` | phase, illuminated fraction, tropical sign, age, and the next new and full moon in UTC. `DATE` is RFC3339 or `YYYY-MM-DD` (UTC), 1900 to 2100. `--south` draws the moon as seen from the Southern Hemisphere | no |
+| `omen moon [DATE] [--south] [--classical]` | phase, illuminated fraction, tropical sign, age, the next new and full moon, and the void-of-course Moon, all in UTC. `DATE` is RFC3339 or `YYYY-MM-DD` (UTC), 1900 to 2100. `--south` draws the moon as seen from the Southern Hemisphere. `--classical` counts void-of-course aspects to the Sun through Saturn only | no |
 
 lots
 
@@ -74,6 +74,7 @@ $ omen moon 2026-12-24
 🌕 Full Moon  100% illuminated
 Moon in Cancer 1°  ·  age 15.0 days
 Next new 2027-01-07 20:24 UTC  ·  next full 2026-12-24 01:29 UTC
+Void of course from 2026-12-25 00:09 to 2026-12-25 21:12 UTC (after trine Venus), then enters Leo
 
 $ omen epoch 1700000000
 2023-11-14T16:13:20-06:00
@@ -171,6 +172,7 @@ source <(omen completion bash)
 ## notes on accuracy
 
 - moon: positions follow Meeus, *Astronomical Algorithms*. The Moon is good to about 10", the Sun to about 0.01°, so phase instants are within about two minutes. The four principal phases are named only within 12 hours of the exact instant. Illumination comes from the elongation alone and ignores the Moon's latitude and distance, which is under 0.3%. Delta T uses the Espenak–Meeus polynomials. Valid for 1900 to 2100.
+- moon, void of course: the modern sign-bound rule almanacs publish. The void runs from the Moon's last exact Ptolemaic aspect (conjunction, sextile, square, trine, opposition, in apparent geocentric longitude) to the Sun, Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune or Pluto while in its sign, until it enters the next sign; with no aspect in the sign it starts at the ingress. `--classical` drops Uranus, Neptune and Pluto. Planets follow JPL's approximate elements (Standish, Table 1) and Paul Schlyter's perturbed elements for Jupiter and Saturn, within about 1' of published positions. Against 18 published void periods from 2024 to 2026, every last aspect and sign matched, starts were within 96 seconds and ingresses within 47 seconds. JPL's elements are fitted for 1800 to 2050, so void times after 2050 are extrapolated and less accurate.
 - 8ball keeps the canonical ball's 50/25/25 odds: half the answers lean yes, a quarter maybe, a quarter no. The answer count doesn't set the odds.
 - godword is a reference to TempleOS's GodWord, where Terry Davis drew random words and read them as God speaking.
 - tarot is Rider-Waite-Smith, with Golden Dawn attributions for the elements and astrological correspondences. Strength is VIII and Justice is XI.

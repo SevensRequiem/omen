@@ -132,7 +132,7 @@ func TestMoon_PhaseNamingWindow(t *testing.T) {
 		{"quarter +12h01m", quarter.Add(12*time.Hour + time.Minute), "Waxing Gibbous"},
 	}
 	for _, c := range cases {
-		if got := readMoon(c.at, false).Phase; got != c.want {
+		if got := readMoon(c.at, false, false).Phase; got != c.want {
 			t.Errorf("%s (%s): got %q, want %q", c.name, c.at, got, c.want)
 		}
 	}
@@ -224,7 +224,7 @@ func TestMoon_NextAndAgeInvariants(t *testing.T) {
 	const maxCycle = 29*24*time.Hour + 22*time.Hour // just above the longest lunation is about 29.83 days
 	start, end := mustTime(t, "1990-01-01T00:00:00Z"), mustTime(t, "2040-01-01T00:00:00Z")
 	for at := start; at.Before(end); at = at.Add(7*24*time.Hour + 3*time.Hour) {
-		m := readMoon(at, false)
+		m := readMoon(at, false, false)
 		for name, next := range map[string]time.Time{"next_new": m.NextNew, "next_full": m.NextFull} {
 			if !next.After(at) || next.Sub(at) > maxCycle {
 				t.Fatalf("%s: %s = %s, want within one cycle after", at, name, next)
