@@ -25,15 +25,13 @@ func TestBool(t *testing.T) {
 
 func TestShuffle(t *testing.T) {
 	s := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
-	original := make([]int, len(s))
-	copy(original, s)
 	Shuffle(len(s), func(i, j int) { s[i], s[j] = s[j], s[i] })
-	sum := 0
+	seen := make(map[int]bool)
 	for _, v := range s {
-		sum += v
-	}
-	if sum != 45 {
-		t.Fatalf("Shuffle changed elements, sum=%d want 45", sum)
+		if v < 0 || v > 9 || seen[v] {
+			t.Fatalf("Shuffle result %v is not a permutation of 0..9", s)
+		}
+		seen[v] = true
 	}
 }
 

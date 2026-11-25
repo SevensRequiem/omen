@@ -47,7 +47,6 @@ Today is a good day to learn something new.
 A watched deployment never finishes.
 The error message is telling you exactly what's wrong. Read it again.
 You are better than your imposter syndrome says.
-That weird idea at 2am? Write it down.
 The diff is smaller than it looks.
 A clean git history is its own reward.
 Your future self will thank you for that comment you left.
@@ -58,7 +57,6 @@ Restarting the service will fix it. It always does.
 The documentation exists. It was last updated in 2019.
 Your uptime is someone else's miracle.
 A function with no side effects is a rare and beautiful thing.
-Today is a good day to make a backup.
 The tests are green. Enjoy this moment.
 You will meet someone who shares your niche interest.
 An empty inbox is possible. Briefly.

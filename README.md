@@ -1,8 +1,6 @@
-# omen
-
-a grab-bag cli toolkit for terminal nerds.
-
-dice, coins, fortunes, tarot, moon phases, uuids, and more. one binary, no network, no dependencies.
+| `GET /healthz` | `{"status":"ok"}`. no token needed || `GET /v1/` | list the oracles with their parameters. no token needed |`limit` defaults to 50, 1 to 100 |`omen serve [--addr ADDR]` | serve the oracles and history as JSON, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |# omen1 to 100 |
+| `GET /healthz`
+a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy and the moon, draws lots, and keeps a few plain tools on the same altar. castings go to a local sqlite history. `omen serve` exposes everything as json on loopback. nothing leaves the machine.
 
 ## install
 
@@ -10,24 +8,175 @@ dice, coins, fortunes, tarot, moon phases, uuids, and more. one binary, no netwo
 go install github.com/SevensRequiem/omen@latest
 ```
 
+Needs Go 1.26 or later (see `go.mod`).
+
 ## commands
 
+Every oracle and the history take `--json`. `Recorded` says whether a casting is written to the history.
+
+divination
+
+| command | what it does | recorded |
+|---------|--------------|----------|
+| `omen tarot [-s NAME] [--upright]` | draw from 78 cards. spreads: `one`, `three`, `cross`, `celtic`, or 2 to 10 unlabelled cards (1, 3 and 10 give `one`, `three` and `celtic`). half the cards reverse unless `--upright` | yes |
+| `omen iching [-m METHOD]` | cast a hexagram with its changing lines and relating hexagram. `METHOD` is `coins` (default) or `yarrow` | yes |
+| `omen runes [-n COUNT] [--upright]` | draw 1 to 9 Elder Futhark runes, no repeats. with 3, they read as Urd, Verdandi and Skuld | yes |
+| `omen geomancy` | cast the sixteen figures and the shield | yes |
+| `omen moon [DATE] [--south]` | phase, illuminated fraction, tropical sign, age, and the next new and full moon in UTC. `DATE` is RFC3339 or `YYYY-MM-DD` (UTC), 1900 to 2100. `--south` draws the moon as seen from the Southern Hemisphere | no |
+
+lots
+
+| command | what it does | recorded |
+|---------|--------------|----------|
+| `omen roll [DICE]` | dice as `NdN+M`, default `d20`. up to 1000 dice, 1000000 sides, modifier up to 1000000 either way | yes |
+| `omen flip` | heads or tails. alias `coinflip` | yes |
+| `omen pick [CHOICE...]` | pick one of 2 to 1000 choices | yes |
+| `omen lotto [-n COUNT] [--max MAX]` | `COUNT` distinct numbers from 1 to `MAX`, sorted. defaults 6 and 49, `MAX` at most 1000 | yes |
+| `omen 8ball [QUESTION...]` | an answer. the question is kept in the reading but doesn't change it, up to 500 bytes | yes |
+| `omen fortune` | one fortune | yes |
+| `omen void` | one line from the void | yes |
+| `omen godword [-n COUNT]` | 1 to 1000 words from a 5000-word lexicon | yes |
+
+tools
+
+| command | what it does | recorded |
+|---------|--------------|----------|
+| `omen uuid [-n COUNT]` | version 4 UUIDs, 1 to 1000 | no |
+| `omen epoch [TIME] [--unit UNIT]` | unix timestamp to date, or date to timestamp. no argument is now. `UNIT` is `auto` (default), `s`, `ms`, `us` or `ns` | no |
+| `omen hex` | a random `#RRGGBB`. on a colour terminal a swatch follows it | no |
+
+service
+
 | command | what it does |
-|---------|-------------|
-| `omen roll [NdN]` | roll dice (default d20, supports 2d6+3 etc) |
-| `omen flip` | coin flip |
-| `omen fortune` | random fortune |
-| `omen moon` | current moon phase |
-| `omen lotto [-n N]` | lottery numbers |
-| `omen void` | cryptic messages |
-| `omen pick a b c` | pick one at random |
-| `omen 8ball [question]` | magic 8-ball |
-| `omen tarot [-s N]` | draw tarot cards (3 = past/present/future) |
-| `omen uuid [-n N]` | generate v4 UUIDs |
-| `omen epoch [ts]` | unix timestamp (or convert one) |
-| `omen hex` | random hex color with swatch |
-| `omen godword [N]` | random words from the lexicon |
+|---------|--------------|
+| `omen serve [--addr ADDR]` | serve the oracles and history as JSON, in the foreground. `ADDR` defaults to `127.0.0.1:7666` |
+| `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
+
+global flags
+
+| flag | what it does |
+|------|--------------|
+| `--json` | print the reading as JSON |
+| `--db PATH` | history database for this run |
+| `--no-history` | don't read or write the history |
+| `-v`, `--version` | print the version |
+
+## examples
+
+```
+$ omen roll 2d6+3
+[3 5] +3 → 11
+
+$ omen flip
+Tails
+
+$ omen moon 2026-12-24
+🌕 Full Moon  100% illuminated
+Moon in Cancer 1°  ·  age 15.0 days
+Next new 2027-01-07 20:24 UTC  ·  next full 2026-12-24 01:29 UTC
+
+$ omen epoch 1700000000
+2023-11-14T16:13:20-06:00
+```
+
+`epoch` prints local time, so the offset in your output will differ.
+
+## json
+
+`--json` prints an envelope around the result:
+
+```
+$ omen flip --json
+{
+  "oracle": "flip",
+  "at": "2026-11-25T17:46:07.765758554Z",
+  "result": {
+    "side": "Tails"
+  }
+}
+```
+
+`at` is UTC. `params` appears only when a parameter was given. The shape of `result` depends on the oracle. Run `--json` on the oracle to see its fields.
+
+`omen history --json` prints an array of entries with `id`, `at`, `oracle`, `params`, `result` and `text`.
+
+## history
+
+Castings marked `recorded` above are written to a SQLite database. `moon` and the plain tools are not written.
+
+The database path is the first of these that is set:
+
+1. `--db PATH`
+2. `$OMEN_DB`
+3. `$XDG_DATA_HOME/omen/history.db`
+4. `~/.local/share/omen/history.db`
+
+The directory is created 0700 and the file 0600. The database runs in WAL mode, so `-wal` and `-shm` files sit next to it. a looser existing file is tightened to 0600. only the newest 10000 castings are kept. parameter values are limited to 512 bytes of text without control characters. `--no-history` skips both reading and writing. If a casting can't be saved, the reading still prints and a warning goes to stderr.
+
+```
+omen history tarot -n 5
+omen history --json -n 1
+```
+
+## service
+
+`omen serve` listens on `127.0.0.1:7666` unless `--addr` says otherwise. Logs are JSON on stderr, or text when stderr is a terminal.
+
+| route | what it does |
+|-------|--------------|
+| `GET /v1/` | list the oracles with their parameters |
+| `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. `id` appears in the response when the casting was recorded |
+| `GET /v1/history?oracle=NAME&limit=N` | history, newest first. `limit` defaults to 50, 1 to 100 |
+| `GET /healthz` | `{"status":"ok"}` |
+
+Errors come back as `{"error":"..."}`. Bad input is 400, an unknown oracle or route is 404, a missing or wrong token is 401, and every method but GET is 405 (HEAD included). at most 16 requests run at once, the rest get 503.
+
+```
+curl -s -H "Authorization: Bearer $(cat ~/.local/share/omen/token)" 'http://127.0.0.1:7666/v1/cast/roll?dice=2d6%2B3'
+```
+
+Encode `+` as `%2B` in query strings, or it arrives as a space.
+
+```
+{"id":12,"oracle":"roll","at":"2026-11-25T17:46:14.087862732Z","params":{"dice":["2d6+3"]},"result":{"notation":"2d6+3","rolls":[2,3],"modifier":3,"total":8}}
+```
+
+To run it in the background as a systemd user service:
+
+```
+mkdir -p ~/.local/share/omen
+cp contrib/omen.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now omen
+```
+
+The unit runs `%h/go/bin/omen serve --db %h/.local/share/omen/history.db`, so install the binary first. It uses `ProtectSystem=strict` and `ProtectHome=tmpfs` with only the data directory bound writable and the binary bound read-only, plus `MemoryMax=256M` and `TasksMax=64`. A different db path needs `ExecStart` and `BindPaths` edited to match.
+
+### access
+
+loopback tcp doesn't say who is calling, so `/v1/cast/...` and `/v1/history` need a bearer token. on first `serve` a 32 byte random token is written, hex encoded, to a file named `token` next to the database (0600, tightened if looser; with `--db` it sits beside that path). the startup log names the file. send it as `Authorization: Bearer TOKEN`. a wrong or missing token is 401. delete the file to rotate it.
+
+`--addr unix:PATH` listens on a unix socket instead: mode 0600 in a 0700 directory, no token, removed on shutdown. file permissions are the access control. for example `curl --unix-socket PATH http://omen/v1/history`.
+
+it also refuses what a browser page could send: a `Host` other than `localhost`, `127.0.0.1`, `::1` or the `--addr` host, any `Origin` header, and any `Sec-Fetch-Site` other than `none` or `same-origin` all get 403. no CORS headers are sent. query strings are capped at 8 KiB, one parameter takes at most 1000 values, and each request has a 10 second deadline. binding a non-loopback address logs a warning and starts anyway: the token is the only protection there, and it travels in clear text.
+
+## shell completions
+
+```
+source <(omen completion bash)
+```
+
+`omen completion` also takes `zsh`, `fish` and `powershell`. Bash completion needs the `bash-completion` package. `omen completion zsh --help` has the zsh steps.
+
+## notes on accuracy
+
+- moon: positions follow Meeus, *Astronomical Algorithms*. The Moon is good to about 10", the Sun to about 0.01°, so phase instants are within about two minutes. The four principal phases are named only within 12 hours of the exact instant. Illumination comes from the elongation alone and ignores the Moon's latitude and distance, which is under 0.3%. Delta T uses the Espenak–Meeus polynomials. Valid for 1900 to 2100.
+- 8ball keeps the canonical ball's 50/25/25 odds: half the answers lean yes, a quarter maybe, a quarter no. The answer count doesn't set the odds.
+- godword is a reference to TempleOS's GodWord, where Terry Davis drew random words and read them as God speaking.
+- tarot is Rider-Waite-Smith, with Golden Dawn attributions for the elements and astrological correspondences. Strength is VIII and Justice is XI.
+- iching is in King Wen order. Coins give 6, 7, 8 and 9 with odds 1/8, 3/8, 3/8 and 1/8. Yarrow gives 1/16, 5/16, 7/16 and 3/16. No judgment text is included.
+- all randomness comes from `crypto/rand`.
 
 ## license
 
-MIT
+MIT. See `LICENSE`.

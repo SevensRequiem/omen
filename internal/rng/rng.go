@@ -2,7 +2,6 @@ package rng
 
 import (
 	"crypto/rand"
-	"encoding/binary"
 	"math/big"
 )
 
@@ -28,13 +27,4 @@ func Shuffle(n int, swap func(i, j int)) {
 		j := Intn(i + 1)
 		swap(i, j)
 	}
-}
-
-func Uint32() uint32 {
-	var b [4]byte
-	_, err := rand.Read(b[:])
-	if err != nil {
-		panic("crypto/rand failed: " + err.Error())
-	}
-	return binary.LittleEndian.Uint32(b[:])
 }

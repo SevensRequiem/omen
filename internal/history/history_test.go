@@ -1,0 +1,171 @@
+package history
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/SevensRequiem/omen/internal/oracle"
+)
+
+type reading struct {
+	Side string `json:"side"`
+}
+
+func (r reading) Text() string { return r.Side + "\nsecond line" }
+
+// openStore needs the sqlite driver registered (blank import in this package).
+func openStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "sub", "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func env(name, side string) oracle.Envelope {
+	return oracle.Envelope{Oracle: name, At: time.Now().UTC(), Params: url.Values{"q": {"will it"}}, Result: reading{side}}
+}
+
+func TestRoundTrip(t *testing.T) {
+	s := openStore(t)
+	in := env("flip", "Heads")
+	id, err := s.Add(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.List(context.Background(), "", 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %v, %v", got, err)
+	}
+	e := got[0]
+	if e.ID != id || e.Oracle != "flip" || !e.At.Equal(in.At) || e.Params.Get("q") != "will it" || e.Text != "Heads\nsecond line" {
+		t.Errorf("entry = %+v", e)
+	}
+	var r reading
+	if err := json.Unmarshal(e.Result, &r); err != nil || r.Side != "Heads" {
+		t.Errorf("result = %s, %v", e.Result, err)
+	}
+}
+
+func TestOpenPermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a", "h.db")
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	for p, want := range map[string]os.FileMode{filepath.Dir(path): 0o700, path: 0o600} {
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v want %v", p, fi, err, want)
+		}
+	}
+}
+
+func TestListOrderFilterLimit(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	for _, n := range []string{"flip", "roll", "flip", "roll", "flip"} {
+		if _, err := s.Add(ctx, env(n, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name   string
+		oracle string
+		limit  int
+		want   []int64
+	}{
+		{"all newest first", "", 10, []int64{5, 4, 3, 2, 1}},
+		{"limit", "", 2, []int64{5, 4}},
+		{"filter", "flip", 10, []int64{5, 3, 1}},
+		{"filter and limit", "roll", 1, []int64{4}},
+		{"no match", "tarot", 10, nil},
+	}
+	for _, c := range cases {
+		got, err := s.List(ctx, c.oracle, c.limit)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(got) != len(c.want) {
+			t.Fatalf("%s: got %d entries, want %d", c.name, len(got), len(c.want))
+		}
+		for i, e := range got {
+			if e.ID != c.want[i] {
+				t.Errorf("%s: entry %d id = %d, want %d", c.name, i, e.ID, c.want[i])
+			}
+		}
+	}
+	if _, err := s.List(ctx, "", 0); err == nil {
+		t.Error("limit 0 accepted")
+	}
+}
+
+func TestDefaultPath(t *testing.T) {
+	t.Setenv("OMEN_DB", "/x/db")
+	if p, _ := DefaultPath(); p != "/x/db" {
+		t.Errorf("OMEN_DB: %q", p)
+	}
+	t.Setenv("OMEN_DB", "")
+	t.Setenv("XDG_DATA_HOME", "/xdg")
+	if p, _ := DefaultPath(); p != "/xdg/omen/history.db" {
+		t.Errorf("XDG: %q", p)
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HOME", "/home/u")
+	if p, _ := DefaultPath(); p != "/home/u/.local/share/omen/history.db" {
+		t.Errorf("home: %q", p)
+	}
+}
+
+func TestTrimKeepsNewest(t *testing.T) {
+	old := maxRows
+	maxRows = 5
+	t.Cleanup(func() { maxRows = old })
+	s := openStore(t)
+	ctx := context.Background()
+	for range 9 {
+		if _, err := s.Add(ctx, env("flip", "Heads")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.List(ctx, "", 100)
+	if err != nil || len(got) != 5 || got[0].ID != 9 || got[4].ID != 5 {
+		t.Fatalf("got %d entries, %v", len(got), err)
+	}
+}
+
+func TestOpenTightensPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "h.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(context.Background(), env("flip", "Heads")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	_ = s.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is %v", p, fi.Mode().Perm())
+		}
+	}
+}

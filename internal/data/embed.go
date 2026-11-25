@@ -3,6 +3,7 @@ package data
 import (
 	_ "embed"
 	"strings"
+	"sync"
 )
 
 //go:embed fortunes.txt
@@ -17,19 +18,42 @@ var voidRaw string
 //go:embed lexicon.txt
 var lexiconRaw string
 
-func Lines(raw string) []string {
-	lines := strings.Split(strings.TrimSpace(raw), "\n")
+func lines(raw string) []string {
 	var out []string
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l != "" {
+	for l := range strings.SplitSeq(raw, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
 			out = append(out, l)
 		}
 	}
 	return out
 }
 
-func Fortunes() []string  { return Lines(fortunesRaw) }
-func Eightball() []string { return Lines(eightballRaw) }
-func Void() []string      { return Lines(voidRaw) }
-func Lexicon() []string   { return Lines(lexiconRaw) }
+// Answers are the eight ball replies grouped by leaning.
+type Answers struct {
+	Yes, Maybe, No []string
+}
+
+var (
+	Fortunes = sync.OnceValue(func() []string { return lines(fortunesRaw) })
+	Void     = sync.OnceValue(func() []string { return lines(voidRaw) })
+	Lexicon  = sync.OnceValue(func() []string { return lines(lexiconRaw) })
+
+	// Eightball sections are introduced by "# yes", "# maybe" and "# no".
+	Eightball = sync.OnceValue(func() Answers {
+		var a Answers
+		var cur *[]string
+		for _, l := range lines(eightballRaw) {
+			switch l {
+			case "# yes":
+				cur = &a.Yes
+			case "# maybe":
+				cur = &a.Maybe
+			case "# no":
+				cur = &a.No
+			default:
+				*cur = append(*cur, l)
+			}
+		}
+		return a
+	})
+)

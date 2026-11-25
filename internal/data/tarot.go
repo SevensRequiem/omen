@@ -1,13 +1,70 @@
 package data
 
 type TarotCard struct {
-	Name     string
-	Arcana   string
-	Upright  string
-	Reversed string
+	Name        string
+	Arcana      string
+	Number      int
+	Suit        string
+	Rank        string
+	Element     string
+	Attribution string
+	Upright     string
+	Reversed    string
 }
 
-var TarotDeck = []TarotCard{
+type rawCard struct {
+	Name, Arcana, Upright, Reversed string
+}
+
+// Golden Dawn attributions in the Rider-Waite-Smith numbering: Strength is VIII
+// (Leo) and Justice XI (Libra). Judgement is given as Fire and The World as Saturn.
+var majorAttribution = [22]string{
+	"Air", "Mercury", "Moon", "Venus", "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Jupiter",
+	"Libra", "Water", "Scorpio", "Sagittarius", "Capricorn", "Mars", "Aquarius", "Pisces", "Sun", "Fire", "Saturn",
+}
+
+var (
+	suits     = [4]string{"Wands", "Cups", "Swords", "Pentacles"}
+	suitElem  = [4]string{"Fire", "Water", "Air", "Earth"}
+	minorRank = [14]string{"Ace", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Page", "Knight", "Queen", "King"}
+)
+
+var TarotDeck = buildDeck()
+
+func buildDeck() []TarotCard {
+	deck := make([]TarotCard, len(rawDeck))
+	for i, r := range rawDeck {
+		c := TarotCard{Name: r.Name, Arcana: r.Arcana, Upright: r.Upright, Reversed: r.Reversed}
+		if i < 22 {
+			c.Number = i
+			c.Attribution = majorAttribution[i]
+		} else {
+			s, k := (i-22)/14, (i-22)%14
+			c.Suit, c.Rank, c.Element = suits[s], minorRank[k], suitElem[s]
+		}
+		deck[i] = c
+	}
+	return deck
+}
+
+// Roman renders a Major Arcana number; The Fool is 0.
+func Roman(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	vals := []int{10, 9, 5, 4, 1}
+	syms := []string{"X", "IX", "V", "IV", "I"}
+	s := ""
+	for i, v := range vals {
+		for n >= v {
+			s += syms[i]
+			n -= v
+		}
+	}
+	return s
+}
+
+var rawDeck = []rawCard{
 	// Major Arcana
 	{"The Fool", "Major", "Beginnings, innocence, spontaneity", "Recklessness, taken advantage of, inconsideration"},
 	{"The Magician", "Major", "Power, skill, concentration", "Manipulation, poor planning, untapped talents"},
