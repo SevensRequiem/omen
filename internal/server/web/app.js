@@ -11,6 +11,7 @@
 
   let token = '';
   let current = null;
+  const buttons = new Map();
 
   const request = (path) => fetch(path, {
     headers: token ? { Authorization: 'Bearer ' + token } : {},
@@ -133,6 +134,7 @@
     $('text').textContent = entry.text;
     $('json').textContent = JSON.stringify(res, null, 2);
     $('reading').hidden = false;
+    $('reading').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const loadJournal = async () => {
@@ -215,10 +217,28 @@
   });
 
   const loadProfiles = async () => {
+    let names = [];
     try {
-      $('profiles').replaceChildren(...(await api('/v1/profiles')).map((n) => new Option(n)));
+      names = await api('/v1/profiles');
     } catch (err) {
-      $('profiles').replaceChildren();
+      names = [];
+    }
+    $('profiles').replaceChildren(...names.map((n) => new Option(n)));
+    const box = $('people');
+    box.replaceChildren();
+    if (!names.length || !buttons.has('natal')) return;
+    box.append(el('h2', '', 'profiles'));
+    for (const n of names) {
+      const b = el('button', 'person', n);
+      b.type = 'button';
+      b.title = 'natal chart for ' + n;
+      b.addEventListener('click', () => {
+        const natal = buttons.get('natal');
+        select(natal.o, natal.b);
+        $('fields').querySelector('[name=profile]').value = n;
+        $('cast').requestSubmit();
+      });
+      box.append(b);
     }
   };
 
@@ -272,6 +292,7 @@
         b.title = o.short;
         b.addEventListener('click', () => select(o, b));
         nav.append(b);
+        buttons.set(o.name, { o, b });
         if (!current) select(o, b);
       }
     }

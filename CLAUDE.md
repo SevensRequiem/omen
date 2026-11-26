@@ -5,11 +5,12 @@ Go CLI and loopback JSON service. Oracles are the product. The CLI and `omen ser
 ## layout
 
 - `main.go`: calls `cmd.Execute`
-- `cmd/`: `root.go` makes one cobra command per registered oracle, with flags, `--json` and recording. `history.go` and `serve.go` are the two non-oracle commands. Nothing oracle-specific belongs here
+- `cmd/`: `root.go` makes one cobra command per registered oracle, with flags, `--json` and recording. `history.go`, `profile.go` and `serve.go` are the non-oracle commands. `cast` in `root.go` is the one path from parameters to a reading for the CLI and the TUI. Nothing oracle-specific belongs here
 - `internal/oracle/`: one file per oracle. `oracle.go` holds `Oracle`, `Param`, `Params`, `Envelope`, `Run`, `All`, `Find` and `register`
 - `internal/data/`: embedded tables and text (`go:embed`)
 - `internal/rng/`: every random draw, from `crypto/rand`
 - `internal/history/`: SQLite store (`modernc.org/sqlite`), schema in `schema.sql`. Also holds the profiles table
+- `internal/tui/`: the full-screen interface a bare `omen` opens on a terminal. `model.go` is pure state, keys and rendering, generated from the registry like the other front ends; `term_linux.go` owns raw mode through `golang.org/x/sys/unix` (no TUI library) and must restore the terminal on every exit path
 - `internal/server/`: the HTTP API over the registry and history, and the web UI in `web/` (embedded, served at `/` and `/static/`)
 - `contrib/omen.service`: systemd user unit
 

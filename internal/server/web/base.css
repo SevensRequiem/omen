@@ -209,6 +209,15 @@ button[type="submit"] {
   align-content: flex-start;
 }
 
+#people {
+  display: contents;
+}
+
+#oracles .person::before {
+  content: "☉ ";
+  color: var(--hot);
+}
+
 #oracles h2 {
   flex-basis: 100%;
   margin: 0.4rem 0 0.2rem;

@@ -52,6 +52,7 @@ service
 
 | command | what it does |
 |---------|--------------|
+| `omen` | with no command, on a terminal: a full-screen interface over every oracle. piped or redirected it prints the help |
 | `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
 | `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
 | `omen profile set NAME DATE [natal flags]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles |
@@ -106,6 +107,22 @@ $ omen flip --json
 
 `omen history --json` prints an array of entries with `id`, `at`, `oracle`, `params`, `result` and `text`.
 
+## terminal interface
+
+Run `omen` alone on a terminal. The oracles are listed on the left; the right side holds the chosen oracle's parameters and its reading.
+
+| key | what it does |
+|-----|--------------|
+| `↑` `↓` or `k` `j` | choose an oracle, or move between fields while editing |
+| `enter` | cast |
+| `tab`, `shift-tab` | step through the fields and back to the list |
+| `space` | toggle a yes/no field |
+| `esc` | back to the list |
+| `pgup`, `pgdn` | scroll the reading |
+| `q` on the list, `ctrl-c` anywhere | quit |
+
+Several values for one field (`pick`'s choices) are separated with commas. Castings are journaled and `--profile` names resolved exactly as on the command line, and `--db` and `--no-history` apply. Linux only for now; `NO_COLOR` turns the colours off.
+
 ## history
 
 Castings marked `recorded` above are written to a SQLite database. `moon` and the plain tools are not written.
@@ -154,7 +171,7 @@ Encode `+` as `%2B` in query strings, or it arrives as a space.
 
 Open `http://127.0.0.1:7666/` in a browser. The page lists every oracle with a form built from its parameters, shows the reading as the terminal prints it, draws a chart wheel for `sky`, `natal` and `transits`, and lists the journal. It ships inside the binary and loads nothing from the network.
 
-It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. The `profile` field on `natal` and `transits` offers the saved names; profiles are made with `omen profile set`, since the service only answers GET. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
+It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. Saved profiles appear as buttons that open their natal chart, and the `profile` field on `natal` and `transits` offers the names; profiles are made with `omen profile set`, since the service only answers GET. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
 
 To run it in the background as a systemd user service:
 
