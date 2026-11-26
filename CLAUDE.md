@@ -64,7 +64,7 @@ The history keeps the newest 10000 rows, and `Run` rejects parameter values over
 
 ## profiles
 
-A profile is a named `url.Values` of natal parameters in the `profiles` table (`omen profile set|list|rm`, at most 100). An oracle opts in by declaring a `profile` param. Both front ends call `Store.ApplyProfile` before `Run`, which swaps the name for the saved values without overriding anything given. `Cast` never looks profiles up; one that reaches it means there was no store, and it says so. `GET /v1/profiles` returns names only, behind the token. Birth data is personal: keep it out of logs and out of the journal.
+A profile is a named `url.Values` of natal parameters in the `profiles` table (`omen profile set|list|rm`, at most 100). An oracle opts in by declaring a `profile` param. Both front ends call `Store.ApplyProfile` before `Run`, which swaps the name for the saved values without overriding anything given. With no name and no positional value (the birth date) it uses the default profile: the one set by `omen profile default`, else the only one saved. A typed date never picks up the default. `Cast` never looks profiles up; one that reaches it means there was no store, and it says so. `GET /v1/profiles` returns names only, behind the token. Birth data is personal: keep it out of logs and out of the journal.
 
 ## web ui
 

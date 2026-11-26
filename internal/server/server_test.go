@@ -237,6 +237,9 @@ func TestProfiles(t *testing.T) {
 		{"list needs the token", "/v1/profiles", map[string]string{"Authorization": ""}, 401, "error"},
 		{"list with a wrong token", "/v1/profiles", map[string]string{"Authorization": "Bearer " + strings.Repeat("f", 64)}, 401, "error"},
 		{"cast by profile", "/v1/cast/natal?profile=me", nil, 200, "Virgo rising"},
+		{"cast by the default profile", "/v1/cast/natal", nil, 200, "Virgo rising"},
+		{"a typed date is another chart", "/v1/cast/natal?date=2000-01-01", nil, 200, "time unknown"},
+		{"the default needs the token too", "/v1/cast/natal", map[string]string{"Authorization": ""}, 401, "error"},
 		{"given values win", "/v1/cast/natal?profile=me&houses=whole", nil, 200, "whole sign houses"},
 		{"transits by profile", "/v1/cast/transits?profile=me&at=2027-01-01", nil, 200, "1955-02-25T03:15:00Z"},
 		{"cast needs the token", "/v1/cast/natal?profile=me", map[string]string{"Authorization": ""}, 401, "error"},
@@ -256,6 +259,9 @@ func TestProfiles(t *testing.T) {
 	none := newHandler(nil)
 	if w := get(none, "/v1/profiles", nil); w.Code != 404 {
 		t.Errorf("no store: status %d", w.Code)
+	}
+	if w := get(none, "/v1/cast/natal", nil); w.Code != 400 {
+		t.Errorf("default profile with no store: status %d", w.Code)
 	}
 	if w := get(none, "/v1/cast/natal?profile=me", nil); w.Code != 400 {
 		t.Errorf("cast by profile with no store: status %d", w.Code)

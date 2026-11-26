@@ -37,11 +37,14 @@ var profileCmd = &cobra.Command{
 	Use:   "profile",
 	Short: "Save birth data under a name for natal and transits",
 	Long: `Keep a birth time and place under a name, then cast with --profile NAME
-instead of typing them again. Profiles are stored in the history database, on
+instead of typing them again. With no birth date and no --profile, natal and
+transits use the default profile: the one chosen with omen profile default,
+or the only one saved. Profiles are stored in the history database, on
 this machine only.`,
 	Example: `  omen profile set me "1990-05-17 14:30" --tz America/Chicago --lat 41.88 --lon -87.63
-  omen natal --profile me
+  omen natal
   omen transits --profile me
+  omen profile default me
   omen profile list
   omen profile rm me`,
 }
@@ -98,6 +101,9 @@ var profileListCmd = &cobra.Command{
 		}
 		for _, p := range profiles {
 			parts := []string{p.Name}
+			if p.Default {
+				parts[0] += " (default)"
+			}
 			for _, d := range natal().Params {
 				if p.Params.Has(d.Name) {
 					parts = append(parts, d.Name+"="+safe(p.Params.Get(d.Name)))
@@ -106,6 +112,26 @@ var profileListCmd = &cobra.Command{
 			fmt.Fprintln(out, strings.Join(parts, "  "))
 		}
 		return nil
+	},
+}
+
+var profileDefaultCmd = &cobra.Command{
+	Use:   "default NAME",
+	Short: "Choose the profile used when a cast names none",
+	Long: `Choose the profile that natal and transits use when given no birth date and
+no --profile. A lone profile is the default without being chosen.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		st, err := openProfiles(cmd)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		if err := st.SetDefaultProfile(cmd.Context(), args[0]); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is the default\n", args[0])
+		return err
 	},
 }
 
@@ -137,6 +163,6 @@ func init() {
 			profileSetCmd.Flags().String(p.Name, p.Default, p.Usage)
 		}
 	}
-	profileCmd.AddCommand(profileSetCmd, profileListCmd, profileRmCmd)
+	profileCmd.AddCommand(profileSetCmd, profileListCmd, profileDefaultCmd, profileRmCmd)
 	rootCmd.AddCommand(profileCmd)
 }

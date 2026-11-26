@@ -297,7 +297,7 @@ func readBirth(p Params) (birth, error) {
 	}
 	s := p.Str("date")
 	if s == "" {
-		return birth{}, errors.New("give a birth date: RFC3339, \"2006-01-02 15:04\" with tz, or 2006-01-02")
+		return birth{}, errors.New("give a birth date (RFC3339, \"2006-01-02 15:04\" with tz, or 2006-01-02) or a saved profile; with several profiles, pick the default with omen profile default NAME")
 	}
 	b := birth{timeKnown: true}
 	var err error

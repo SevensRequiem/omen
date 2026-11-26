@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 
+	"github.com/SevensRequiem/omen/internal/history"
 	"github.com/SevensRequiem/omen/internal/oracle"
 	"github.com/SevensRequiem/omen/internal/tui"
 	"github.com/spf13/cobra"
@@ -38,12 +39,13 @@ func Execute() {
 // cast is the one path from parameters to a reading for the terminal front
 // ends: it resolves a profile, runs the oracle and journals the casting.
 func cast(cmd *cobra.Command, o oracle.Oracle, v url.Values) (oracle.Envelope, error) {
-	if v.Has("profile") {
+	if history.TakesProfile(o) {
 		st, err := openHistory(cmd)
-		if err != nil {
+		// A broken database only matters to a cast that asked for a profile.
+		if err != nil && v.Has("profile") {
 			return oracle.Envelope{}, fmt.Errorf("open profiles: %w", err)
 		}
-		if st != nil {
+		if err == nil && st != nil {
 			err = st.ApplyProfile(cmd.Context(), o, v)
 			_ = st.Close()
 			if err != nil {

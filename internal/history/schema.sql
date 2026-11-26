@@ -11,3 +11,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 	name   TEXT PRIMARY KEY,
 	params TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);

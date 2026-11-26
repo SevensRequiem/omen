@@ -176,7 +176,7 @@ func TestOpenTightensPermissions(t *testing.T) {
 func TestProfiles(t *testing.T) {
 	s := openStore(t)
 	ctx := context.Background()
-	o := oracle.Oracle{Params: []oracle.Param{{Name: "date"}, {Name: "tz"}, {Name: "profile"}}}
+	o := oracle.Oracle{Positional: "date", Params: []oracle.Param{{Name: "date"}, {Name: "tz"}, {Name: "profile"}}}
 	if err := s.ApplyProfile(ctx, o, url.Values{"profile": {"me"}}); !errors.Is(err, ErrNoProfile) {
 		t.Fatalf("missing profile: %v", err)
 	}
@@ -227,5 +227,82 @@ func TestProfiles(t *testing.T) {
 	}
 	if found, _ := s.DeleteProfile(ctx, "me"); found {
 		t.Error("deleted twice")
+	}
+}
+
+func TestDefaultProfile(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	o := oracle.Oracle{Positional: "date", Params: []oracle.Param{{Name: "date"}, {Name: "tz"}, {Name: "houses"}, {Name: "profile"}}}
+	apply := func(v url.Values) url.Values {
+		t.Helper()
+		if err := s.ApplyProfile(ctx, o, v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	isDefault := func() string {
+		t.Helper()
+		list, err := s.Profiles(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, p := range list {
+			if p.Default {
+				out += p.Name
+			}
+		}
+		return out
+	}
+	if v := apply(url.Values{}); len(v) != 0 || isDefault() != "" {
+		t.Errorf("no profiles: %v, default %q", v, isDefault())
+	}
+	if err := s.SetDefaultProfile(ctx, "me"); !errors.Is(err, ErrNoProfile) {
+		t.Errorf("default to a missing profile: %v", err)
+	}
+	me := url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}}
+	if err := s.SetProfile(ctx, Profile{Name: "me", Params: me}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		in, want url.Values
+	}{
+		{"a lone profile is the default", url.Values{}, me},
+		{"other values ride along", url.Values{"houses": {"whole"}}, url.Values{"date": me["date"], "tz": me["tz"], "houses": {"whole"}}},
+		{"a given value wins", url.Values{"tz": {"UTC"}}, url.Values{"date": me["date"], "tz": {"UTC"}}},
+		{"a typed date is another chart", url.Values{"date": {"2000-01-01"}}, url.Values{"date": {"2000-01-01"}}},
+	}
+	for _, c := range cases {
+		if got := apply(c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	plain := oracle.Oracle{Positional: "date", Params: []oracle.Param{{Name: "date"}}}
+	if v := (url.Values{}); s.ApplyProfile(ctx, plain, v) != nil || len(v) != 0 {
+		t.Errorf("an oracle without a profile parameter got the default: %v", v)
+	}
+	if err := s.SetProfile(ctx, Profile{Name: "mum", Params: url.Values{"date": {"1960-03-03"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if v := apply(url.Values{}); len(v) != 0 || isDefault() != "" {
+		t.Errorf("two profiles and none chosen: %v, default %q", v, isDefault())
+	}
+	if err := s.SetDefaultProfile(ctx, "mum"); err != nil {
+		t.Fatal(err)
+	}
+	if v := apply(url.Values{}); v.Get("date") != "1960-03-03" || isDefault() != "mum" {
+		t.Errorf("chosen default: %v, default %q", v, isDefault())
+	}
+	if err := s.SetDefaultProfile(ctx, "me"); err != nil || isDefault() != "me" {
+		t.Errorf("changing the default: %v, default %q", err, isDefault())
+	}
+	// Removing the chosen default leaves the survivor as the lone profile.
+	if _, err := s.DeleteProfile(ctx, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if v := apply(url.Values{}); v.Get("date") != "1960-03-03" || isDefault() != "mum" {
+		t.Errorf("after removing the default: %v, default %q", v, isDefault())
 	}
 }

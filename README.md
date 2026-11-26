@@ -56,6 +56,7 @@ service
 | `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
 | `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
 | `omen profile set NAME DATE [natal flags]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles |
+| `omen profile default NAME` | choose the profile `natal` and `transits` use when given no `DATE` and no `--profile`. a lone profile is the default without being chosen |
 | `omen profile list`, `omen profile rm NAME` | list the profiles with their birth data, or remove one |
 
 global flags
@@ -152,7 +153,7 @@ omen history --json -n 1
 | `GET /v1/` | list the oracles with their parameters. no token needed |
 | `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. the response is the `--json` envelope plus `text`, the terminal rendering, and `id` when the casting was recorded |
 | `GET /v1/history?oracle=NAME&limit=N` | history, newest first. `limit` defaults to 50, 1 to 100 |
-| `GET /v1/profiles` | the saved profile names, as an array. `profile=NAME` on a cast fills in the birth data |
+| `GET /v1/profiles` | the saved profile names, as an array. `profile=NAME` on a cast fills in the birth data, and a cast with no `date` uses the default profile |
 | `GET /healthz` | `{"status":"ok"}`. no token needed |
 
 Errors come back as `{"error":"..."}`. Bad input is 400, an unknown oracle or route is 404, a missing or wrong token is 401, and every method but GET is 405 (HEAD included). at most 16 requests run at once, the rest get 503.

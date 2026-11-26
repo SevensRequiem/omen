@@ -198,7 +198,7 @@ func TestProfile(t *testing.T) {
 	if got, _, err := run(t, "--db", db, "transits", "--profile", "me", "--at", "2027-01-01"); err != nil || !strings.Contains(got, "to the chart of 1955-02-25 03:15 UTC") {
 		t.Errorf("transits --profile: %v\n%s", err, got)
 	}
-	if got, _, err := run(t, "--db", db, "profile", "list"); err != nil || !strings.HasPrefix(got, "me  date=1955-02-24 19:15  tz=America/Los_Angeles  lat=37.7833  lon=-122.4167\n") {
+	if got, _, err := run(t, "--db", db, "profile", "list"); err != nil || !strings.HasPrefix(got, "me (default)  date=1955-02-24 19:15  tz=America/Los_Angeles  lat=37.7833  lon=-122.4167\n") {
 		t.Errorf("list: %v %q", err, got)
 	}
 	var listed []history.Profile
@@ -224,8 +224,32 @@ func TestProfile(t *testing.T) {
 			t.Errorf("%v: no error", args)
 		}
 	}
+	if got, _, err := run(t, "--db", db, "natal"); err != nil || got != direct {
+		t.Errorf("natal with a lone profile: %v\n%s", err, got)
+	}
+	if got, _, err := run(t, "--db", db, "natal", "2000-01-01"); err != nil || strings.Contains(got, "rising") {
+		t.Errorf("a typed date picked up the profile: %v\n%s", err, got)
+	}
+	if _, _, err := run(t, "--no-history", "natal"); err == nil {
+		t.Error("natal with no date and no history: no error")
+	}
 	if _, _, err := run(t, "--db", db, "profile", "set", strings.Repeat("a", 32), "1990-01-01"); err != nil {
 		t.Errorf("32 character name: %v", err)
+	}
+	if _, _, err := run(t, "--db", db, "natal"); err == nil {
+		t.Error("two profiles and no default: natal cast anyway")
+	}
+	if _, _, err := run(t, "--db", db, "profile", "default", "nobody"); err == nil {
+		t.Error("default to a missing profile: no error")
+	}
+	if _, _, err := run(t, "--db", db, "profile", "default", "me"); err != nil {
+		t.Error(err)
+	}
+	if got, _, err := run(t, "--db", db, "natal"); err != nil || got != direct {
+		t.Errorf("natal with a chosen default: %v\n%s", err, got)
+	}
+	if got, _, _ := run(t, "--db", db, "profile", "list"); !strings.Contains(got, "me (default)  date=") {
+		t.Errorf("list does not mark the default: %q", got)
 	}
 	if _, _, err := run(t, "--db", db, "profile", "rm", "me"); err != nil {
 		t.Error(err)
