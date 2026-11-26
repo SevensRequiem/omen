@@ -1,6 +1,6 @@
-| `GET /healthz` | `{"status":"ok"}`. no token needed || `GET /v1/` | list the oracles with their parameters. no token needed |`limit` defaults to 50, 1 to 100 |`omen serve [--addr ADDR]` | serve the oracles and history as JSON, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |# omen1 to 100 |
-| `GET /healthz`
-a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy and the moon, draws lots, and keeps a few plain tools on the same altar. castings go to a local sqlite history. `omen serve` exposes everything as json on loopback. nothing leaves the machine.
+# omen
+
+a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy, the moon, the planets and natal charts, draws lots, and keeps a few plain tools on the same altar. castings go to a local sqlite history. `omen serve` exposes everything as json on loopback. nothing leaves the machine.
 
 ## install
 
@@ -23,6 +23,9 @@ divination
 | `omen runes [-n COUNT] [--upright]` | draw 1 to 9 Elder Futhark runes, no repeats. with 3, they read as Urd, Verdandi and Skuld | yes |
 | `omen geomancy` | cast the sixteen figures and the shield | yes |
 | `omen moon [DATE] [--south] [--classical]` | phase, illuminated fraction, tropical sign, age, the next new and full moon, and the void-of-course Moon, all in UTC. `DATE` is RFC3339 or `YYYY-MM-DD` (UTC), 1900 to 2100. `--south` draws the moon as seen from the Southern Hemisphere. `--classical` counts void-of-course aspects to the Sun through Saturn only | no |
+| `omen sky [DATE]` | the sign and degree of the Sun, Moon, Mercury through Pluto and the North Node, retrogrades, and the aspects between them. `DATE` as for `moon`. alias `planets` | no |
+| `omen natal DATE [--tz ZONE] [--lat LAT --lon LON] [--houses SYSTEM]` | a natal chart: planets by sign, degree and house, Ascendant, Midheaven, the twelve cusps, aspects, and the element and modality balance. `DATE` is RFC3339, or `"YYYY-MM-DD HH:MM"` local to `ZONE` (an IANA zone, default `UTC`), or a bare date for an unknown birth time (local noon, no houses). `LAT` is north positive, `LON` east positive; without them there are no houses. `SYSTEM` is `placidus` (default), `whole` or `equal`. alias `chart` | no |
+| `omen transits DATE [--at WHEN] [natal flags]` | where the planets stand at `WHEN` (default now) and the aspects they make within 2° to the natal chart of `DATE` | no |
 
 lots
 

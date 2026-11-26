@@ -111,7 +111,24 @@ func readMoon(t time.Time, south, classical bool) Moon {
 	}
 }
 
-var errMoonDate = errors.New("date must be RFC3339 (2006-01-02T15:04:05Z) or 2006-01-02, between 1900 and 2100")
+var errDate = errors.New("date must be RFC3339 (2006-01-02T15:04:05Z) or 2006-01-02, between 1900 and 2100")
+
+// instant reads a date parameter in UTC; empty means now. The ephemeris and
+// deltaT cover 1900 to 2100.
+func instant(s string) (time.Time, error) {
+	if s == "" {
+		return time.Now().UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t, err = time.Parse(time.DateOnly, s)
+	}
+	t = t.UTC()
+	if err != nil || t.Year() < 1900 || t.Year() > 2100 {
+		return time.Time{}, errDate
+	}
+	return t, nil
+}
 
 func init() {
 	register(Oracle{
@@ -156,16 +173,9 @@ the planetary elements are extrapolated and void times lose accuracy.`,
 			if err != nil {
 				return nil, err
 			}
-			t := time.Now().UTC()
-			if s := p.Str("date"); s != "" {
-				t, err = time.Parse(time.RFC3339, s)
-				if err != nil {
-					t, err = time.Parse(time.DateOnly, s)
-				}
-				t = t.UTC()
-				if err != nil || t.Year() < 1900 || t.Year() > 2100 {
-					return nil, errMoonDate
-				}
+			t, err := instant(p.Str("date"))
+			if err != nil {
+				return nil, err
 			}
 			return readMoon(t, south, classical), nil
 		},
