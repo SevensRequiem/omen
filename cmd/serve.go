@@ -14,8 +14,9 @@ import (
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
-	Short: "Serve the oracles and the history as JSON over HTTP",
+	Short: "Serve the oracles and the history as JSON over HTTP, with a web UI",
 	Long: `Serve every oracle and the history on a local HTTP port, in the foreground.
+Open the address in a browser for the web UI: it asks for the same token.
 TCP clients need the bearer token in the file named token next to the
 database. A unix:PATH address needs no token; the socket is 0600 in a 0700 directory.`,
 	Args: cobra.NoArgs,

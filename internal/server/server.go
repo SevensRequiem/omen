@@ -3,7 +3,8 @@
 // need a bearer token (read from a 0600 file next to the database); a Unix
 // socket in a 0700 directory relies on file permissions instead. Host, Origin
 // and Sec-Fetch-Site checks keep web pages in the user's browser out. It is a
-// local convenience, not a hardened internet service.
+// local convenience, not a hardened internet service. The web UI at / is
+// static files from the binary and uses the same API with the same token.
 package server
 
 import (
@@ -54,6 +55,8 @@ func New(store *history.Store, logger *slog.Logger, addr, token string) http.Han
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /{$}", index)
+	mux.HandleFunc("GET /static/{file...}", static)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeErr(w, http.StatusNotFound, "not found") })
 	var hosts map[string]bool
 	if addr != "" {
@@ -139,6 +142,8 @@ func secure(hosts map[string]bool, next http.Handler) http.Handler {
 		h.Set("Content-Type", "application/json; charset=utf-8")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		h.Set("Referrer-Policy", "no-referrer")
 		site := r.Header.Get("Sec-Fetch-Site")
 		switch {
 		case r.Method != http.MethodGet:
@@ -201,13 +206,14 @@ type oracleInfo struct {
 	Short      string      `json:"short"`
 	Params     []paramInfo `json:"params"`
 	Positional string      `json:"positional"`
+	Variadic   bool        `json:"variadic"`
 	Record     bool        `json:"record"`
 }
 
 func (a *api) list(w http.ResponseWriter, _ *http.Request) {
 	out := []oracleInfo{}
 	for _, o := range oracle.All() {
-		info := oracleInfo{Name: o.Name, Aliases: o.Aliases, Short: o.Short, Params: []paramInfo{}, Positional: o.Positional, Record: o.Record}
+		info := oracleInfo{Name: o.Name, Aliases: o.Aliases, Short: o.Short, Params: []paramInfo{}, Positional: o.Positional, Variadic: o.Variadic, Record: o.Record}
 		if info.Aliases == nil {
 			info.Aliases = []string{}
 		}
@@ -222,6 +228,8 @@ func (a *api) list(w http.ResponseWriter, _ *http.Request) {
 type casting struct {
 	ID *int64 `json:"id,omitempty"`
 	oracle.Envelope
+	// Text is the terminal rendering, as history entries carry it.
+	Text string `json:"text"`
 }
 
 func (a *api) cast(w http.ResponseWriter, r *http.Request) {
@@ -236,7 +244,7 @@ func (a *api) cast(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out := casting{Envelope: reading}
+	out := casting{Envelope: reading, Text: reading.Result.Text()}
 	if o.Record && a.store != nil {
 		if id, err := a.store.Add(r.Context(), reading); err != nil {
 			a.log.LogAttrs(r.Context(), slog.LevelWarn, "history write failed", slog.String("oracle", o.Name), slog.Any("err", err))

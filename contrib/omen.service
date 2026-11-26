@@ -3,7 +3,7 @@
 # (running any recorded oracle, e.g. `omen flip`, also creates it).
 # Clients read the bearer token from ~/.local/share/omen/token.
 [Unit]
-Description=omen oracle service (loopback JSON API)
+Description=omen oracle service (loopback JSON API and web UI)
 
 [Service]
 ExecStart=%h/go/bin/omen serve --db %h/.local/share/omen/history.db

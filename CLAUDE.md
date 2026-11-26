@@ -10,7 +10,7 @@ Go CLI and loopback JSON service. Oracles are the product. The CLI and `omen ser
 - `internal/data/`: embedded tables and text (`go:embed`)
 - `internal/rng/`: every random draw, from `crypto/rand`
 - `internal/history/`: SQLite store (`modernc.org/sqlite`), schema in `schema.sql`
-- `internal/server/`: the HTTP API over the registry and history
+- `internal/server/`: the HTTP API over the registry and history, and the web UI in `web/` (embedded, served at `/` and `/static/`)
 - `contrib/omen.service`: systemd user unit
 
 ## adding an oracle
@@ -40,6 +40,8 @@ go build -o omen .        # binary is gitignored
 go test ./...
 ```
 
+Astronomy lives beside the oracles: `moon_ephemeris.go` (Sun, Moon), `planets.go`, `chart.go` (placements, aspects, houses, birth parameters shared by `natal` and `transits`).
+
 Tests run oracles through `Find(name)` and then `Run(url.Values{...})`, the same path the CLI and HTTP use.
 
 Gates before committing:
@@ -58,6 +60,15 @@ govulncheck ./...         # when installed
 `omen serve` is a local convenience, not an internet service. `/v1/cast/...` and `/v1/history` need a bearer token (`token` file beside the db, 0600, `crypto/rand`, constant-time compare, never logged). `--addr unix:PATH` serves a 0600 socket in a 0700 directory with no token. Keep the checks in `internal/server` in place when changing routes: token (`auth`), host allowlist, `Origin` and `Sec-Fetch-Site` rejection, GET only (HEAD is 405), query size and value caps, 16 in-flight requests, history limit 100.
 
 The history keeps the newest 10000 rows, and `Run` rejects parameter values over 512 bytes, invalid UTF-8 or control characters, so nothing stored can replay escape sequences to a terminal.
+
+## web ui
+
+Raw HTML, CSS and JS in `internal/server/web`, no build step and no comments. The form for each oracle is generated from `GET /v1/`, so a new oracle shows up without touching the page. Anything with `placements` in its result gets the chart wheel.
+
+- the page holds no secret. The token is typed in, kept in a JS variable and sent as a bearer header; never put it in the HTML, a URL, a cookie or browser storage
+- the CSP is `default-src 'none'` plus `self` for scripts, styles, images and fetches. The one inline script (theme pick before first paint) carries a per-request nonce. No inline styles or handlers, no `innerHTML`, nothing from a CDN
+- assets are cached for a day under a `?v=` digest of the embedded files, so a new binary gets new URLs
+- six themes in `web/themes`, one file of custom properties each; `dirge` is the default. Adding one means the file, the list in the inline script and the `<select>`
 
 ## style
 

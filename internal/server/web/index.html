@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>omen</title>
+  <link rel="icon" href="/static/favicon.svg?v=__V__">
+  <link rel="preload" as="style" href="/static/base.css?v=__V__">
+  <link rel="stylesheet" href="/static/base.css?v=__V__">
+  <link id="theme" rel="stylesheet">
+  <script nonce="__NONCE__">
+    (function () {
+      var themes = ['dirge', 'lain', 'moe', 'shell', 'nge', 'sakura'];
+      var theme = 'dirge';
+      try {
+        var saved = JSON.parse(localStorage.getItem('themeSettings'));
+        if (saved && themes.indexOf(saved.activeTheme) >= 0) theme = saved.activeTheme;
+      } catch (e) {}
+      document.documentElement.dataset.theme = theme;
+      document.getElementById('theme').href = '/static/themes/' + theme + '.css?v=__V__';
+    })();
+  </script>
+</head>
+<body class="locked">
+  <canvas id="bg" aria-hidden="true"></canvas>
+  <header class="mast">
+    <p class="orn" aria-hidden="true">· ✦ · ☽ · ✧ · ☉ · ✧ · ☾ · ✦ ·</p>
+    <h1>omen</h1>
+    <p class="tag">a pocket oracle. nothing leaves this machine.</p>
+    <p id="moonline" class="moonline"></p>
+    <label class="themes">veil
+      <select id="themepick">
+        <option value="dirge">dirge</option>
+        <option value="lain">lain</option>
+        <option value="moe">moe</option>
+        <option value="shell">shell</option>
+        <option value="nge">nge</option>
+        <option value="sakura">sakura</option>
+      </select>
+    </label>
+  </header>
+  <main>
+    <form id="gate" class="card gate" autocomplete="on">
+      <h2>the door is locked</h2>
+      <p>Paste the key from the <code>token</code> file beside the history database, usually <code>~/.local/share/omen/token</code>. It stays in this tab's memory and is gone on reload; a password manager can keep it for you.</p>
+      <input type="text" name="username" value="omen" autocomplete="username" class="ghost" tabindex="-1" aria-hidden="true">
+      <label for="key">key</label>
+      <input id="key" type="password" name="password" autocomplete="current-password" spellcheck="false" required>
+      <button type="submit">open</button>
+      <p id="gatemsg" class="err" role="alert"></p>
+    </form>
+    <nav id="oracles" class="card inner" aria-label="oracles"></nav>
+    <section id="altar" class="card inner">
+      <h2 id="oname"></h2>
+      <p id="oshort" class="dim"></p>
+      <form id="cast">
+        <div id="fields"></div>
+        <button type="submit">cast</button>
+      </form>
+      <p id="err" class="err" role="alert"></p>
+      <div id="reading" hidden>
+        <p id="stamp" class="dim"></p>
+        <div id="wheel"></div>
+        <div id="swatch" hidden></div>
+        <pre id="text"></pre>
+        <details>
+          <summary>json</summary>
+          <pre id="json"></pre>
+        </details>
+      </div>
+    </section>
+    <aside id="journal" class="card inner">
+      <h2>journal</h2>
+      <p id="journalmsg" class="dim"></p>
+      <ol id="entries"></ol>
+    </aside>
+  </main>
+  <footer>
+    <span class="badge">omen</span>
+    <span class="badge">no cloud</span>
+    <span class="badge">best viewed at night</span>
+  </footer>
+  <datalist id="zones"></datalist>
+  <script src="/static/app.js?v=__V__" defer></script>
+</body>
+</html>

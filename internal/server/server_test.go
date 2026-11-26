@@ -131,6 +131,95 @@ func TestCastBodyAndList(t *testing.T) {
 	}
 }
 
+func TestCastCarriesText(t *testing.T) {
+	var got struct {
+		Text string `json:"text"`
+	}
+	w := get(newHandler(nil), "/v1/cast/sky?date=2000-01-01", nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !strings.HasPrefix(got.Text, "Sky at 2000-01-01 00:00 UTC\n") {
+		t.Errorf("text = %q, %v", got.Text, err)
+	}
+}
+
+func TestUI(t *testing.T) {
+	h := newHandler(nil)
+	noToken := map[string]string{"Authorization": ""}
+	page := get(h, "/", noToken)
+	csp := page.Header().Get("Content-Security-Policy")
+	_, rest, _ := strings.Cut(csp, "'nonce-")
+	nonce, _, _ := strings.Cut(rest, "'")
+	body := page.Body.String()
+	if page.Code != 200 || page.Header().Get("Content-Type") != "text/html; charset=utf-8" || page.Header().Get("Cache-Control") != "no-store" ||
+		len(nonce) < 22 || !strings.Contains(body, `<script nonce="`+nonce+`">`) || strings.Contains(body, "__") {
+		t.Fatalf("status %d, headers %v", page.Code, page.Header())
+	}
+	for _, banned := range []string{"unsafe-inline", "unsafe-eval", "*"} {
+		if strings.Contains(csp, banned) {
+			t.Errorf("CSP has %s: %s", banned, csp)
+		}
+	}
+	if again := get(h, "/", noToken).Header().Get("Content-Security-Policy"); again == csp {
+		t.Error("the nonce repeats between requests")
+	}
+	// The page and its files hold no secret; the token never appears in them.
+	if strings.Contains(body, testToken) {
+		t.Error("the page carries the token")
+	}
+	cases := []struct {
+		target, ctype string
+		status        int
+	}{
+		{"/static/app.js", "text/javascript; charset=utf-8", 200},
+		{"/static/base.css", "text/css; charset=utf-8", 200},
+		{"/static/favicon.svg", "image/svg+xml", 200},
+		{"/static/themes/dirge.css", "text/css; charset=utf-8", 200},
+		{"/static/themes/sakura.css?v=anything", "text/css; charset=utf-8", 200},
+		{"/static/", "application/json; charset=utf-8", 404},
+		{"/static/themes", "application/json; charset=utf-8", 404},
+		{"/static/themes/", "application/json; charset=utf-8", 404},
+		{"/static/index.html", "application/json; charset=utf-8", 404},
+		{"/static/nope.js", "application/json; charset=utf-8", 404},
+		{"/static/%2e%2e/server.go", "application/json; charset=utf-8", 404},
+		{"/static/themes/..%2f..%2fui.go", "application/json; charset=utf-8", 404},
+		{"/index.html", "application/json; charset=utf-8", 404},
+	}
+	for _, c := range cases {
+		w := get(h, c.target, noToken)
+		if w.Code != c.status || w.Header().Get("Content-Type") != c.ctype || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: status %d, headers %v", c.target, w.Code, w.Header())
+		}
+		if strings.Contains(w.Body.String(), "package server") {
+			t.Errorf("%s served a source file", c.target)
+		}
+	}
+	for _, theme := range []string{"dirge", "lain", "moe", "shell", "nge", "sakura"} {
+		if _, ok := staticAssets["themes/"+theme+".css"]; !ok || !strings.Contains(body, "'"+theme+"'") {
+			t.Errorf("theme %s is missing from the files or the page", theme)
+		}
+	}
+	denied := []struct {
+		name string
+		hdr  map[string]string
+	}{
+		{"foreign host", map[string]string{"Host": "evil.example:7666"}},
+		{"cross-site", map[string]string{"Sec-Fetch-Site": "cross-site"}},
+		{"origin", map[string]string{"Origin": "http://evil.example"}},
+	}
+	for _, c := range denied {
+		for _, target := range []string{"/", "/static/app.js"} {
+			if w := get(h, target, c.hdr); w.Code != 403 {
+				t.Errorf("%s %s: status %d", c.name, target, w.Code)
+			}
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://"+addr+"/", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 405 {
+		t.Errorf("POST /: status %d", w.Code)
+	}
+}
+
 func TestMethodNotAllowed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "http://"+addr+"/v1/cast/flip", nil)
 	w := httptest.NewRecorder()

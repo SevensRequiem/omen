@@ -52,7 +52,7 @@ service
 
 | command | what it does |
 |---------|--------------|
-| `omen serve [--addr ADDR]` | serve the oracles and history as JSON, in the foreground. `ADDR` defaults to `127.0.0.1:7666` |
+| `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
 | `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
 
 global flags
@@ -128,10 +128,12 @@ omen history --json -n 1
 
 | route | what it does |
 |-------|--------------|
-| `GET /v1/` | list the oracles with their parameters |
-| `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. `id` appears in the response when the casting was recorded |
+| `GET /` | the web UI. no token needed to load it |
+| `GET /static/...` | the web UI's script and styles |
+| `GET /v1/` | list the oracles with their parameters. no token needed |
+| `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. the response is the `--json` envelope plus `text`, the terminal rendering, and `id` when the casting was recorded |
 | `GET /v1/history?oracle=NAME&limit=N` | history, newest first. `limit` defaults to 50, 1 to 100 |
-| `GET /healthz` | `{"status":"ok"}` |
+| `GET /healthz` | `{"status":"ok"}`. no token needed |
 
 Errors come back as `{"error":"..."}`. Bad input is 400, an unknown oracle or route is 404, a missing or wrong token is 401, and every method but GET is 405 (HEAD included). at most 16 requests run at once, the rest get 503.
 
@@ -142,8 +144,14 @@ curl -s -H "Authorization: Bearer $(cat ~/.local/share/omen/token)" 'http://127.
 Encode `+` as `%2B` in query strings, or it arrives as a space.
 
 ```
-{"id":12,"oracle":"roll","at":"2026-11-25T17:46:14.087862732Z","params":{"dice":["2d6+3"]},"result":{"notation":"2d6+3","rolls":[2,3],"modifier":3,"total":8}}
+{"id":12,"oracle":"roll","at":"2026-11-25T17:46:14.087862732Z","params":{"dice":["2d6+3"]},"result":{"notation":"2d6+3","rolls":[2,3],"modifier":3,"total":8},"text":"[2 3] +3 → 8"}
 ```
+
+### web ui
+
+Open `http://127.0.0.1:7666/` in a browser. The page lists every oracle with a form built from its parameters, shows the reading as the terminal prints it, draws a chart wheel for `sky`, `natal` and `transits`, and lists the journal. It ships inside the binary and loads nothing from the network.
+
+It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
 
 To run it in the background as a systemd user service:
 

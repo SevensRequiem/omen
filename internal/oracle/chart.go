@@ -261,7 +261,7 @@ func aspectLines(as []ChartAspect) string {
 }
 
 var birthParams = []Param{
-	{Name: "date", Usage: "birth time: RFC3339, or \"2006-01-02 15:04\" local to --tz; a bare date is an unknown time"},
+	{Name: "date", Usage: "birth time: RFC3339, or \"2006-01-02 15:04\" local to tz; a bare date is an unknown time"},
 	{Name: "tz", Default: "UTC", Usage: "IANA zone of the birthplace for a time without an offset, e.g. America/Chicago"},
 	{Name: "lat", Usage: "birthplace latitude in degrees, north positive"},
 	{Name: "lon", Usage: "birthplace longitude in degrees, east positive"},

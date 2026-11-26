@@ -1,0 +1,13 @@
+:root {
+  --bg: #fdf1f3;
+  --bg-glow: #f9d5de;
+  --card: rgba(255, 250, 251, 0.72);
+  --fg: #51343d;
+  --dim: #a17f89;
+  --accent: #d6577c;
+  --accent2: #7a9a6b;
+  --hot: #b83a5e;
+  --line: #efc3cf;
+  --star: #e58aa5;
+  --radius: 8px;
+}
