@@ -7,3 +7,7 @@ CREATE TABLE IF NOT EXISTS readings (
 	text   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS readings_oracle_id ON readings (oracle, id);
+CREATE TABLE IF NOT EXISTS profiles (
+	name   TEXT PRIMARY KEY,
+	params TEXT NOT NULL
+);

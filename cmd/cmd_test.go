@@ -178,3 +178,59 @@ func TestHexNoSwatchOnBuffer(t *testing.T) {
 		t.Errorf("out = %q, %v", out, err)
 	}
 }
+
+func TestProfile(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "h.db")
+	birth := []string{"1955-02-24 19:15", "--tz", "America/Los_Angeles", "--lat", "37.7833", "--lon", "-122.4167"}
+	if _, _, err := run(t, append([]string{"--db", db, "profile", "set", "me"}, birth...)...); err != nil {
+		t.Fatal(err)
+	}
+	direct, _, err := run(t, append([]string{"--no-history", "natal"}, birth...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := run(t, "--db", db, "natal", "--profile", "me"); err != nil || got != direct {
+		t.Errorf("natal --profile: %v\n%s", err, got)
+	}
+	if got, _, err := run(t, "--db", db, "natal", "--profile", "me", "--houses", "whole"); err != nil || !strings.Contains(got, "whole sign houses") {
+		t.Errorf("a flag beside the profile: %v\n%s", err, got)
+	}
+	if got, _, err := run(t, "--db", db, "transits", "--profile", "me", "--at", "2027-01-01"); err != nil || !strings.Contains(got, "to the chart of 1955-02-25 03:15 UTC") {
+		t.Errorf("transits --profile: %v\n%s", err, got)
+	}
+	if got, _, err := run(t, "--db", db, "profile", "list"); err != nil || !strings.HasPrefix(got, "me  date=1955-02-24 19:15  tz=America/Los_Angeles  lat=37.7833  lon=-122.4167\n") {
+		t.Errorf("list: %v %q", err, got)
+	}
+	var listed []history.Profile
+	if got, _, err := run(t, "--db", db, "profile", "list", "--json"); err != nil || json.Unmarshal([]byte(got), &listed) != nil || len(listed) != 1 || listed[0].Name != "me" {
+		t.Errorf("list --json: %v %q", err, got)
+	}
+	rejected := [][]string{
+		{"--db", db, "natal", "--profile", "nobody"},
+		{"--no-history", "natal", "--profile", "me"},
+		{"--no-history", "profile", "list"},
+		{"--db", db, "profile", "set", "Me", "1990-01-01"},
+		{"--db", db, "profile", "set", "", "1990-01-01"},
+		{"--db", db, "profile", "set", strings.Repeat("a", 33), "1990-01-01"},
+		{"--db", db, "profile", "set", "a b", "1990-01-01"},
+		{"--db", db, "profile", "set", "x", "not a date"},
+		{"--db", db, "profile", "set", "x", "1990-01-01", "--lat", "95", "--lon", "0"},
+		{"--db", db, "profile", "set", "x", "1990-01-01", "--tz", "Mars/Olympus"},
+		{"--db", db, "profile", "set", "x"},
+		{"--db", db, "profile", "rm", "nobody"},
+	}
+	for _, args := range rejected {
+		if _, _, err := run(t, args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	if _, _, err := run(t, "--db", db, "profile", "set", strings.Repeat("a", 32), "1990-01-01"); err != nil {
+		t.Errorf("32 character name: %v", err)
+	}
+	if _, _, err := run(t, "--db", db, "profile", "rm", "me"); err != nil {
+		t.Error(err)
+	}
+	if _, _, err := run(t, "--db", db, "natal", "--profile", "me"); err == nil {
+		t.Error("the removed profile still casts")
+	}
+}

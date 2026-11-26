@@ -52,6 +52,7 @@ func New(store *history.Store, logger *slog.Logger, addr, token string) http.Han
 	mux.HandleFunc("GET /v1/{$}", a.list)
 	mux.Handle("GET /v1/cast/{oracle}", a.auth(http.HandlerFunc(a.cast)))
 	mux.Handle("GET /v1/history", a.auth(http.HandlerFunc(a.history)))
+	mux.Handle("GET /v1/profiles", a.auth(http.HandlerFunc(a.profiles)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -238,7 +239,18 @@ func (a *api) cast(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown oracle")
 		return
 	}
-	reading, err := o.Run(r.URL.Query())
+	q := r.URL.Query()
+	if a.store != nil {
+		if err := a.store.ApplyProfile(r.Context(), o, q); errors.Is(err, history.ErrNoProfile) {
+			writeErr(w, http.StatusBadRequest, "no such profile")
+			return
+		} else if err != nil {
+			a.log.LogAttrs(r.Context(), slog.LevelError, "profile read failed", slog.Any("err", err))
+			writeErr(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
+	reading, err := o.Run(q)
 	if err != nil {
 		// Run's errors are omen's own validation messages about the caller's input.
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -276,6 +288,25 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entries)
+}
+
+// profiles lists the saved profile names; the birth data stays behind cast.
+func (a *api) profiles(w http.ResponseWriter, r *http.Request) {
+	if a.store == nil {
+		writeErr(w, http.StatusNotFound, "history is disabled")
+		return
+	}
+	saved, err := a.store.Profiles(r.Context())
+	if err != nil {
+		a.log.LogAttrs(r.Context(), slog.LevelError, "profile list failed", slog.Any("err", err))
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	names := []string{}
+	for _, p := range saved {
+		names = append(names, p.Name)
+	}
+	writeJSON(w, http.StatusOK, names)
 }
 
 // Serve listens on addr until ctx is cancelled, then drains in-flight

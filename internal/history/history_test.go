@@ -3,9 +3,12 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -167,5 +170,62 @@ func TestOpenTightensPermissions(t *testing.T) {
 		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
 			t.Errorf("%s is %v", p, fi.Mode().Perm())
 		}
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	o := oracle.Oracle{Params: []oracle.Param{{Name: "date"}, {Name: "tz"}, {Name: "profile"}}}
+	if err := s.ApplyProfile(ctx, o, url.Values{"profile": {"me"}}); !errors.Is(err, ErrNoProfile) {
+		t.Fatalf("missing profile: %v", err)
+	}
+	saved := url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}, "lat": {"41.88"}}
+	for range 2 {
+		if err := s.SetProfile(ctx, Profile{Name: "me", Params: saved}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name     string
+		in, want url.Values
+	}{
+		{"fills what the oracle declares", url.Values{"profile": {"me"}}, url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}}},
+		{"given values win", url.Values{"profile": {"me"}, "tz": {"UTC"}}, url.Values{"date": {"1990-05-17 14:30"}, "tz": {"UTC"}}},
+		{"no profile asked for", url.Values{"date": {"x"}}, url.Values{"date": {"x"}}},
+	}
+	plain := oracle.Oracle{Params: []oracle.Param{{Name: "date"}}}
+	if v := (url.Values{"profile": {"me"}}); s.ApplyProfile(ctx, plain, v) != nil || !v.Has("profile") || v.Has("date") {
+		t.Errorf("an oracle without a profile parameter: %v", v)
+	}
+	for _, c := range cases {
+		if err := s.ApplyProfile(ctx, o, c.in); err != nil || !reflect.DeepEqual(c.in, c.want) {
+			t.Errorf("%s: %v, %v", c.name, c.in, err)
+		}
+	}
+	// A name is data, never SQL.
+	if err := s.ApplyProfile(ctx, o, url.Values{"profile": {"me' OR '1'='1"}}); !errors.Is(err, ErrNoProfile) {
+		t.Errorf("injection: %v", err)
+	}
+	for i := 1; i < maxProfiles; i++ {
+		if err := s.SetProfile(ctx, Profile{Name: fmt.Sprint("p", i), Params: saved}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetProfile(ctx, Profile{Name: "one-too-many", Params: saved}); err == nil {
+		t.Error("the profile cap did not hold")
+	}
+	if err := s.SetProfile(ctx, Profile{Name: "me", Params: url.Values{"date": {"2000-01-01"}}}); err != nil {
+		t.Errorf("replacing at the cap: %v", err)
+	}
+	list, err := s.Profiles(ctx)
+	if err != nil || len(list) != maxProfiles || list[0].Name != "me" || list[0].Params.Get("date") != "2000-01-01" {
+		t.Errorf("list: %d profiles, first %+v, %v", len(list), list[0], err)
+	}
+	if found, err := s.DeleteProfile(ctx, "me"); !found || err != nil {
+		t.Errorf("delete: %v, %v", found, err)
+	}
+	if found, _ := s.DeleteProfile(ctx, "me"); found {
+		t.Error("deleted twice")
 	}
 }

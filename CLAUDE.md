@@ -9,7 +9,7 @@ Go CLI and loopback JSON service. Oracles are the product. The CLI and `omen ser
 - `internal/oracle/`: one file per oracle. `oracle.go` holds `Oracle`, `Param`, `Params`, `Envelope`, `Run`, `All`, `Find` and `register`
 - `internal/data/`: embedded tables and text (`go:embed`)
 - `internal/rng/`: every random draw, from `crypto/rand`
-- `internal/history/`: SQLite store (`modernc.org/sqlite`), schema in `schema.sql`
+- `internal/history/`: SQLite store (`modernc.org/sqlite`), schema in `schema.sql`. Also holds the profiles table
 - `internal/server/`: the HTTP API over the registry and history, and the web UI in `web/` (embedded, served at `/` and `/static/`)
 - `contrib/omen.service`: systemd user unit
 
@@ -60,6 +60,10 @@ govulncheck ./...         # when installed
 `omen serve` is a local convenience, not an internet service. `/v1/cast/...` and `/v1/history` need a bearer token (`token` file beside the db, 0600, `crypto/rand`, constant-time compare, never logged). `--addr unix:PATH` serves a 0600 socket in a 0700 directory with no token. Keep the checks in `internal/server` in place when changing routes: token (`auth`), host allowlist, `Origin` and `Sec-Fetch-Site` rejection, GET only (HEAD is 405), query size and value caps, 16 in-flight requests, history limit 100.
 
 The history keeps the newest 10000 rows, and `Run` rejects parameter values over 512 bytes, invalid UTF-8 or control characters, so nothing stored can replay escape sequences to a terminal.
+
+## profiles
+
+A profile is a named `url.Values` of natal parameters in the `profiles` table (`omen profile set|list|rm`, at most 100). An oracle opts in by declaring a `profile` param. Both front ends call `Store.ApplyProfile` before `Run`, which swaps the name for the saved values without overriding anything given. `Cast` never looks profiles up; one that reaches it means there was no store, and it says so. `GET /v1/profiles` returns names only, behind the token. Birth data is personal: keep it out of logs and out of the journal.
 
 ## web ui
 

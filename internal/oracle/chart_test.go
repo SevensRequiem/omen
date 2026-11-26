@@ -298,6 +298,8 @@ func TestNatal_Rejects(t *testing.T) {
 		{"lat text", at(url.Values{"lat": {"north"}, "lon": {"0"}})},
 		{"house system", at(url.Values{"houses": {"koch"}})},
 		{"placidus at the pole", at(url.Values{"lat": {"80"}, "lon": {"0"}})},
+		{"bad place with no time", url.Values{"date": {"1990-05-17"}, "lat": {"95"}, "lon": {"0"}}},
+		{"unresolved profile", url.Values{"profile": {"me"}}},
 	}
 	o, _ := Find("natal")
 	for _, c := range cases {

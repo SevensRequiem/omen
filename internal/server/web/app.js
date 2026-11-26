@@ -183,6 +183,7 @@
         input.spellcheck = false;
         input.autocomplete = 'off';
         if (p.name === 'tz') input.setAttribute('list', 'zones');
+        if (p.name === 'profile') input.setAttribute('list', 'profiles');
       }
       input.name = p.name;
       row.append(input, el('span', 'hint', p.usage));
@@ -213,6 +214,14 @@
     }
   });
 
+  const loadProfiles = async () => {
+    try {
+      $('profiles').replaceChildren(...(await api('/v1/profiles')).map((n) => new Option(n)));
+    } catch (err) {
+      $('profiles').replaceChildren();
+    }
+  };
+
   const moonline = async () => {
     try {
       const m = (await api('/v1/cast/moon')).result;
@@ -241,6 +250,7 @@
     document.body.classList.remove('locked');
     loadJournal();
     moonline();
+    loadProfiles();
   });
 
   const start = async () => {

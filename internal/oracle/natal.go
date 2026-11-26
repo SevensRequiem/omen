@@ -86,7 +86,8 @@ and modality.
 The time is RFC3339 with its UTC offset, or local clock time with --tz naming
 the birthplace's IANA zone, which applies the daylight saving rules in force
 on that day. Give --lat and --lon for the houses; without them the chart has
-planets only. A bare date is a birth with no known time: the chart is cast for
+planets only. --profile NAME fills in whatever is left out from a profile
+saved with omen profile set. A bare date is a birth with no known time: the chart is cast for
 local noon, the Moon may be up to 7° off, and there are no houses.
 
 Houses are Placidus, whole sign or equal. Placidus doesn't exist inside the

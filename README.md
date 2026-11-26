@@ -54,6 +54,8 @@ service
 |---------|--------------|
 | `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
 | `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
+| `omen profile set NAME DATE [natal flags]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles |
+| `omen profile list`, `omen profile rm NAME` | list the profiles with their birth data, or remove one |
 
 global flags
 
@@ -115,7 +117,7 @@ The database path is the first of these that is set:
 3. `$XDG_DATA_HOME/omen/history.db`
 4. `~/.local/share/omen/history.db`
 
-The directory is created 0700 and the file 0600. The database runs in WAL mode, so `-wal` and `-shm` files sit next to it. a looser existing file is tightened to 0600. only the newest 10000 castings are kept. parameter values are limited to 512 bytes of text without control characters. `--no-history` skips both reading and writing. If a casting can't be saved, the reading still prints and a warning goes to stderr.
+The directory is created 0700 and the file 0600. The database runs in WAL mode, so `-wal` and `-shm` files sit next to it. a looser existing file is tightened to 0600. only the newest 10000 castings are kept. parameter values are limited to 512 bytes of text without control characters. `--no-history` skips both reading and writing. Profiles sit in the same database, so they share its permissions and `--no-history` turns them off too. If a casting can't be saved, the reading still prints and a warning goes to stderr.
 
 ```
 omen history tarot -n 5
@@ -133,6 +135,7 @@ omen history --json -n 1
 | `GET /v1/` | list the oracles with their parameters. no token needed |
 | `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. the response is the `--json` envelope plus `text`, the terminal rendering, and `id` when the casting was recorded |
 | `GET /v1/history?oracle=NAME&limit=N` | history, newest first. `limit` defaults to 50, 1 to 100 |
+| `GET /v1/profiles` | the saved profile names, as an array. `profile=NAME` on a cast fills in the birth data |
 | `GET /healthz` | `{"status":"ok"}`. no token needed |
 
 Errors come back as `{"error":"..."}`. Bad input is 400, an unknown oracle or route is 404, a missing or wrong token is 401, and every method but GET is 405 (HEAD included). at most 16 requests run at once, the rest get 503.
@@ -151,7 +154,7 @@ Encode `+` as `%2B` in query strings, or it arrives as a space.
 
 Open `http://127.0.0.1:7666/` in a browser. The page lists every oracle with a form built from its parameters, shows the reading as the terminal prints it, draws a chart wheel for `sky`, `natal` and `transits`, and lists the journal. It ships inside the binary and loads nothing from the network.
 
-It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
+It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. The `profile` field on `natal` and `transits` offers the saved names; profiles are made with `omen profile set`, since the service only answers GET. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
 
 To run it in the background as a systemd user service:
 

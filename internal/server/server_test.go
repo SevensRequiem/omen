@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,6 +218,47 @@ func TestUI(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 405 {
 		t.Errorf("POST /: status %d", w.Code)
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	store := openStore(t)
+	if err := store.SetProfile(context.Background(), history.Profile{Name: "me", Params: url.Values{"date": {"1955-02-24 19:15"}, "tz": {"America/Los_Angeles"}, "lat": {"37.7833"}, "lon": {"-122.4167"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(store)
+	cases := []struct {
+		name, target string
+		hdr          map[string]string
+		status       int
+		body         string
+	}{
+		{"names only", "/v1/profiles", nil, 200, `["me"]`},
+		{"list needs the token", "/v1/profiles", map[string]string{"Authorization": ""}, 401, "error"},
+		{"list with a wrong token", "/v1/profiles", map[string]string{"Authorization": "Bearer " + strings.Repeat("f", 64)}, 401, "error"},
+		{"cast by profile", "/v1/cast/natal?profile=me", nil, 200, "Virgo rising"},
+		{"given values win", "/v1/cast/natal?profile=me&houses=whole", nil, 200, "whole sign houses"},
+		{"transits by profile", "/v1/cast/transits?profile=me&at=2027-01-01", nil, 200, "1955-02-25T03:15:00Z"},
+		{"cast needs the token", "/v1/cast/natal?profile=me", map[string]string{"Authorization": ""}, 401, "error"},
+		{"unknown profile", "/v1/cast/natal?profile=nobody", nil, 400, "no such profile"},
+		{"injection", "/v1/cast/natal?profile=me%27%20OR%20%271%27%3D%271", nil, 400, "no such profile"},
+		{"oracle without profiles", "/v1/cast/flip?profile=me", nil, 400, "error"},
+	}
+	for _, c := range cases {
+		w := get(h, c.target, c.hdr)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.body) {
+			t.Errorf("%s: status %d, body %s", c.name, w.Code, w.Body)
+		}
+	}
+	if w := get(h, "/v1/profiles", nil); strings.Contains(w.Body.String(), "1955") {
+		t.Errorf("the list carries birth data: %s", w.Body)
+	}
+	none := newHandler(nil)
+	if w := get(none, "/v1/profiles", nil); w.Code != 404 {
+		t.Errorf("no store: status %d", w.Code)
+	}
+	if w := get(none, "/v1/cast/natal?profile=me", nil); w.Code != 400 {
+		t.Errorf("cast by profile with no store: status %d", w.Code)
 	}
 }
 

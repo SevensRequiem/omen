@@ -56,6 +56,19 @@ func oracleCmd(o oracle.Oracle) *cobra.Command {
 			if len(args) > 0 {
 				v[o.Positional] = args
 			}
+			if v.Has("profile") {
+				st, err := openHistory(cmd)
+				if err != nil {
+					return fmt.Errorf("open profiles: %w", err)
+				}
+				if st != nil {
+					err = st.ApplyProfile(cmd.Context(), o, v)
+					_ = st.Close()
+					if err != nil {
+						return err
+					}
+				}
+			}
 			env, err := o.Run(v)
 			if err != nil {
 				return err

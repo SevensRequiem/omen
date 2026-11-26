@@ -266,6 +266,7 @@ var birthParams = []Param{
 	{Name: "lat", Usage: "birthplace latitude in degrees, north positive"},
 	{Name: "lon", Usage: "birthplace longitude in degrees, east positive"},
 	{Name: "houses", Default: "placidus", Usage: "house system: placidus, whole or equal"},
+	{Name: "profile", Usage: "saved profile that fills in the birth data left out (see omen profile)"},
 }
 
 var localLayouts = []string{"2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02 15:04"}
@@ -289,6 +290,11 @@ func coordinate(p Params, name string, limit float64) (float64, error) {
 }
 
 func readBirth(p Params) (birth, error) {
+	// The front ends swap a profile for its values before Run; one that gets
+	// here had no store to be looked up in.
+	if p.Str("profile") != "" {
+		return birth{}, errors.New("profiles need the history database, which is turned off")
+	}
 	s := p.Str("date")
 	if s == "" {
 		return birth{}, errors.New("give a birth date: RFC3339, \"2006-01-02 15:04\" with tz, or 2006-01-02")
@@ -330,7 +336,7 @@ func readBirth(p Params) (birth, error) {
 	if hasLat != hasLon {
 		return birth{}, errors.New("give both lat and lon, or neither")
 	}
-	if !hasLat || !b.timeKnown {
+	if !hasLat {
 		return b, nil
 	}
 	lat, err := coordinate(p, "lat", 90)
@@ -340,6 +346,9 @@ func readBirth(p Params) (birth, error) {
 	lon, err := coordinate(p, "lon", 180)
 	if err != nil {
 		return birth{}, err
+	}
+	if !b.timeKnown {
+		return b, nil
 	}
 	if b.houses, err = houses(system, jd, lat, lon); err != nil {
 		return birth{}, err
