@@ -21,6 +21,13 @@ var voidRaw string
 //go:embed lexicon.txt
 var lexiconRaw string
 
+// Regions names what a place search can be narrowed by: a country code, or
+// country.region, then a tab and one name for it. The country names start from
+// tzdata's public domain iso3166.tab.
+//
+//go:embed regions.tsv
+var Regions string
+
 //go:embed cities.tsv.gz
 var citiesGz []byte
 

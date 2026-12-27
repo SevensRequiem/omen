@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/SevensRequiem/omen/internal/data"
 )
@@ -90,17 +91,93 @@ func fold(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// reading is one way to take a query apart: a name, and region or country
-// codes that must all match.
-type reading struct {
-	name  string
-	codes []string
+// area is a country, or one region of it when region is set.
+type area struct{ country, region string }
+
+// areas maps each folded name in the table to everything called that: Georgia
+// is a country and a state.
+var areas = sync.OnceValue(func() map[string][]area {
+	m := map[string][]area{}
+	for line := range strings.Lines(data.Regions) {
+		code, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		country, region, _ := strings.Cut(code, ".")
+		m[fold(name)] = append(m[fold(name)], area{country, region})
+	}
+	return m
+})
+
+// qualifier narrows a search: a spelled-out name of one or more areas, or else
+// a region or country code.
+type qualifier struct {
+	code  string
+	named []area
 }
 
-// codes splits region and country codes, which may be written "d.c.".
-func codes(s string) []string {
-	return strings.Fields(fold(strings.ReplaceAll(s, ".", "")))
+func (q qualifier) matches(p Place) bool {
+	if q.named == nil {
+		return strings.EqualFold(q.code, p.Region) || strings.EqualFold(q.code, p.Country)
+	}
+	return slices.ContainsFunc(q.named, func(a area) bool {
+		return a.country == p.Country && (a.region == "" || a.region == p.Region)
+	})
 }
+
+// terms is fold for the qualifying end of a query, where stops may mark
+// initials: "d.c.", "d. c." and the "dc" of "dc.us" are each one term.
+func terms(s string) []string {
+	var out []string
+	glue := false
+	for _, field := range strings.Fields(s) {
+		for i, piece := range strings.SplitAfter(field, ".") {
+			word := fold(strings.ReplaceAll(piece, "&", " and "))
+			if word == "" {
+				continue
+			}
+			initial := utf8.RuneCountInString(word) == 1 && (strings.HasSuffix(piece, ".") || glue && i > 0)
+			if initial && glue {
+				out[len(out)-1] += word
+			} else {
+				out = append(out, strings.Fields(word)...)
+			}
+			glue = initial
+		}
+		// Only a lone "d." is joined to what follows it, so "d.c. u.s." stays two.
+		glue = glue && strings.Count(field, ".") == 1
+	}
+	return out
+}
+
+// qualifiers takes the longest name it can at each word, and the word itself as
+// a code where none starts.
+func qualifiers(words []string) []qualifier {
+	var out []qualifier
+	for i := 0; i < len(words); {
+		j := len(words)
+		var named []area
+		for ; j > i; j-- {
+			if named = areas()[strings.Join(words[i:j], " ")]; named != nil {
+				break
+			}
+		}
+		if named == nil {
+			j = i + 1
+		}
+		out = append(out, qualifier{words[i], named})
+		i = j
+	}
+	return out
+}
+
+// reading is one way to take a query apart: a name, and qualifiers that must
+// all match.
+type reading struct {
+	name  string
+	quals []qualifier
+}
+
+// Without a comma, this many words at the end can qualify: the longest name in
+// the table has eight, and a state may come before it.
+const maxTailWords = 10
 
 // readings returns none for a query with no name in it.
 func readings(q string) []reading {
@@ -111,26 +188,41 @@ func readings(q string) []reading {
 		if before = fold(before); before == "" {
 			return nil
 		}
-		return []reading{{" " + before, codes(after)}}
+		var quals []qualifier
+		for part := range strings.SplitSeq(after, ",") {
+			quals = append(quals, qualifiers(terms(part))...)
+		}
+		return []reading{{" " + before, quals}}
 	}
-	words := strings.Fields(fold(q))
-	if len(words) == 0 {
+	whole := fold(q)
+	if whole == "" {
 		return nil
 	}
-	out := []reading{{" " + strings.Join(words, " "), nil}}
-	// Without a comma the last words may be codes. The name before them has to
+	out := []reading{{" " + whole, nil}}
+	// Without a comma the last words may qualify. The name before them has to
 	// end on a word, or "new de" on its way to New Delhi finds Newark in Delaware.
-	for n := 1; n <= 2 && n < len(words); n++ {
-		out = append(out, reading{" " + strings.Join(words[:len(words)-n], " ") + " ", words[len(words)-n:]})
-	}
-	// fold splits "d.c." in two, so a dotted code is also read from the words as
-	// typed. Only the tail loses its stops: "st. louis" needs them as spaces.
+	var spelled []reading
 	typed := strings.Fields(q)
-	for n := 1; n <= 2 && n < len(typed); n++ {
-		name, tail := fold(strings.Join(typed[:len(typed)-n], " ")), strings.Join(typed[len(typed)-n:], " ")
-		if c := codes(tail); name != "" && len(c) > 0 && strings.Contains(tail, ".") {
-			out = append(out, reading{" " + name + " ", c})
+	for i := max(1, len(typed)-maxTailWords); i < len(typed); i++ {
+		name := fold(strings.Join(typed[:i], " "))
+		quals := qualifiers(terms(strings.Join(typed[i:], " ")))
+		// No region or country code is longer than three letters.
+		if name == "" || len(quals) == 0 || len(quals) > 2 ||
+			slices.ContainsFunc(quals, func(q qualifier) bool { return q.named == nil && len(q.code) > 3 }) {
+			continue
 		}
+		r := reading{" " + name + " ", quals}
+		if slices.ContainsFunc(quals, func(q qualifier) bool { return q.named != nil }) {
+			spelled = append(spelled, r)
+		} else {
+			out = append(out, r)
+		}
+	}
+	// A spelled-out name is also an ordinary word of city names, so it narrows
+	// only what matches nothing whole: "port washington" is not every Port in
+	// Washington state.
+	if len(spelled) > 0 && !slices.ContainsFunc(cities(), func(c city) bool { return c.rank(out[:1]) < none }) {
+		out = append(out, spelled...)
 	}
 	return out
 }
@@ -145,9 +237,7 @@ const (
 func (c city) rank(rs []reading) int {
 	best := none
 	for _, r := range rs {
-		if slices.ContainsFunc(r.codes, func(code string) bool {
-			return !strings.EqualFold(code, c.Region) && !strings.EqualFold(code, c.Country)
-		}) {
+		if slices.ContainsFunc(r.quals, func(q qualifier) bool { return !q.matches(c.Place) }) {
 			continue
 		}
 		for _, k := range c.keys {
@@ -166,7 +256,8 @@ func (c city) rank(rs []reading) int {
 
 // Search finds cities whose name starts with q, then those with a later word
 // that does, the most populous first in each. Case and accents don't matter,
-// and a region or country code after the name narrows it: "springfield, il".
+// and a region or country after the name narrows it: "springfield, il" or
+// "paris france".
 func Search(q string, limit int) []Place {
 	rs := readings(q)
 	if len(rs) == 0 || limit < 1 {

@@ -41,6 +41,34 @@ func TestSearch(t *testing.T) {
 		{"xian", 1, "Xi’an, CN"},
 		{"  paris   ", 1, "Paris, FR"},
 		{"paris, zz", 5, ""},
+		{"paris, france", 1, "Paris, FR"},
+		{"paris france", 1, "Paris, FR"},
+		{"chicago, illinois", 1, "Chicago, IL, US"},
+		{"chicago illinois usa", 1, "Chicago, IL, US"},
+		{"london, united kingdom", 1, "London, ENG, GB"},
+		{"london uk", 1, "London, ENG, GB"},
+		{"london, England", 1, "London, ENG, GB"},
+		{"toronto canada", 1, "Toronto, CA"},
+		{"seoul south korea", 1, "Seoul, KR"},
+		{"moscow, russia", 1, "Moscow, RU"},
+		{"sarajevo, bosnia & herzegovina", 1, "Sarajevo, BA"},
+		{"abidjan ivory coast", 1, "Abidjan, CI"},
+		{"tbilisi georgia", 1, "Tbilisi, GE"},
+		{"atlanta, georgia", 1, "Atlanta, GA, US"},
+		{"albany new york", 1, "Albany, NY, US"},
+		{"washington, d. c.", 1, "Washington, DC, US"},
+		{"washington d. c.", 1, "Washington, DC, US"},
+		{"washington, dc.us", 1, "Washington, DC, US"},
+		{"washington dc.us", 1, "Washington, DC, US"},
+		{"washington, d.c. u.s.a.", 1, "Washington, DC, US"},
+		{"washington, d.c", 1, "Washington, DC, US"},
+		{"paris, narnia", 5, ""},
+		{"paris narnia", 5, ""},
+		{"paris, france narnia", 5, ""},
+		{"london, scotland", 5, ""},
+		{"port washington", 1, "Port Washington, NY, US"},
+		{strings.Repeat("a ", maxQueryBytes/2), 1, ""},
+		{strings.Repeat(".", maxQueryBytes), 1, ""},
 		{"", 5, ""},
 		{" ,fr", 5, ""},
 		{"%", 5, ""},
@@ -101,6 +129,32 @@ func TestBest(t *testing.T) {
 	}
 }
 
+// A misspelled code in the table would silently narrow to nothing.
+func TestAreas(t *testing.T) {
+	known := map[area]bool{}
+	for _, c := range cities() {
+		known[area{c.Country, ""}] = true
+		known[area{c.Country, c.Region}] = true
+	}
+	states := 0
+	for name, as := range areas() {
+		if name == "" || len(strings.Fields(name)) > maxTailWords-2 {
+			t.Errorf("unusable name %q", name)
+		}
+		for _, a := range as {
+			if len(a.country) != 2 || a.region != "" && !known[a] {
+				t.Errorf("%q: no cities in %v", name, a)
+			}
+			if a.country == "US" && a.region != "" {
+				states++
+			}
+		}
+	}
+	if states != 51 {
+		t.Errorf("%d states", states)
+	}
+}
+
 func TestData(t *testing.T) {
 	if n := len(cities()); n < 30000 {
 		t.Fatalf("%d cities", n)
@@ -118,7 +172,7 @@ func TestData(t *testing.T) {
 		if errLat != nil || errLon != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 			t.Errorf("%s: at %s, %s", c, c.Lat, c.Lon)
 		}
-		if len(c.Country) != 2 || len(c.String()) > 128 {
+		if len(c.Country) != 2 || len(c.String()) > 128 || strings.Contains(c.Name, "://") || !strings.ContainsFunc(c.Name, unicode.IsLetter) {
 			t.Errorf("%s: unusable", c)
 		}
 		for _, k := range c.keys {
