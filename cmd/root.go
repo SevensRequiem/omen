@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"runtime/debug"
 	"strings"
 
+	"github.com/SevensRequiem/omen/internal/daemon"
 	"github.com/SevensRequiem/omen/internal/history"
 	"github.com/SevensRequiem/omen/internal/oracle"
 	"github.com/SevensRequiem/omen/internal/places"
@@ -78,7 +80,6 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	return tui.Run(in, out, tuiEnv(cmd))
 }
 
-// tuiEnv leaves the daemon functions nil, which hides the status line and keys.
 func tuiEnv(cmd *cobra.Command) tui.Env {
 	// A warning printed to stderr would land in the middle of the screen. The
 	// interface casts one at a time, so one buffer serves.
@@ -97,6 +98,24 @@ func tuiEnv(cmd *cobra.Command) tui.Env {
 			}
 			return env.Result.Text(), nil
 		},
+	}
+	env.Status = func(ctx context.Context) tui.DaemonStatus {
+		s := daemon.Get(ctx, daemon.DefaultAddr, version)
+		return tui.DaemonStatus{Installed: s.Installed, Up: s.Version != "", Current: s.Current, Version: s.Version, Addr: s.Addr}
+	}
+	env.Install = func(ctx context.Context, w io.Writer) error {
+		db, err := dbPath(cmd)
+		if err != nil {
+			return err
+		}
+		return daemon.Install(ctx, daemon.Options{DB: db, Addr: daemon.DefaultAddr, Version: version}, w)
+	}
+	env.OpenPage = func(ctx context.Context) error {
+		db, err := dbPath(cmd)
+		if err != nil {
+			return err
+		}
+		return daemon.OpenPage(ctx, db, daemon.DefaultAddr)
 	}
 	if off, _ := cmd.Flags().GetBool("no-history"); off {
 		return env

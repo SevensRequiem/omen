@@ -45,8 +45,8 @@ func TestTUIEnv(t *testing.T) {
 		}
 	})
 	wg.Wait()
-	if env.Status != nil || env.Install != nil || env.OpenPage != nil {
-		t.Error("daemon functions wired before there is a daemon")
+	if env.Status == nil || env.Install == nil || env.OpenPage == nil {
+		t.Error("the daemon functions are not wired")
 	}
 
 	// A journal that can't be written is reported in the reading, not on stderr.
