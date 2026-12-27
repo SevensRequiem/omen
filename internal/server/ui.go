@@ -12,9 +12,8 @@ import (
 	"strings"
 )
 
-// The web UI is static files in the binary. It holds no secret: the page
-// asks for the bearer token and keeps it in memory, so every cast and history
-// read still goes through auth.
+// The web UI is static files in the binary. It holds no secret, and everything
+// it does goes through the API like any other client.
 
 //go:embed web
 var webFS embed.FS
@@ -62,7 +61,12 @@ func loadAssets() (index string, static map[string]asset) {
 
 var indexHTML, staticAssets = loadAssets()
 
-func index(w http.ResponseWriter, _ *http.Request) {
+// page serves the UI on one host only, the one the session cookie counts on.
+func (a *api) page(w http.ResponseWriter, r *http.Request) {
+	if a.host != "" && strings.ToLower(r.Host) != a.host {
+		http.Redirect(w, r, "http://"+a.host+"/", http.StatusTemporaryRedirect)
+		return
+	}
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal error")
