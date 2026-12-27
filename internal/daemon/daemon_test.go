@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +36,7 @@ type fake struct {
 	version  string // what a started service reports
 	deaf     bool   // stop and start leave the process alone
 	fail     string // a call containing this fails
+	during   func(call string)
 	srv      *httptest.Server
 	launched []string
 }
@@ -49,11 +52,13 @@ func newFake(t *testing.T) *fake {
 	}
 	f := &fake{t: t, addr: l.Addr().String(), next: 100, version: "1.2.0"}
 	_ = l.Close()
-	oldRun, oldExe, oldWait := run, executable, healthWait
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "rt"))
+	oldRun, oldExe, oldSelf, oldWait := run, executable, selfExe, healthWait
 	run, healthWait = f.run, 400*time.Millisecond
 	executable = func() (string, error) { return "/usr/bin/true", nil }
+	selfExe = "/usr/bin/true"
 	t.Cleanup(func() {
-		run, executable, healthWait = oldRun, oldExe, oldWait
+		run, executable, selfExe, healthWait = oldRun, oldExe, oldSelf, oldWait
 		f.stop()
 	})
 	return f
@@ -82,10 +87,16 @@ func (f *fake) stop() {
 	}
 }
 
-func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, error) {
+func (f *fake) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil { // as exec.CommandContext does
+		return nil, err
+	}
 	call := strings.Join(append([]string{name}, args...), " ")
+	if f.during != nil {
+		f.during(call)
+	}
 	if !strings.Contains(call, "MainPID") {
 		f.calls = append(f.calls, call)
 	}
@@ -173,13 +184,23 @@ func TestInstallFailures(t *testing.T) {
 			}
 			f.t.Cleanup(func() { _ = l.Close() })
 		}, "something else is listening", ""},
+		"stranger on the IPv6 port": {func(f *fake, _ *Options) {
+			_, port, _ := net.SplitHostPort(f.addr)
+			l, err := net.Listen("tcp", net.JoinHostPort("::1", port))
+			if err != nil {
+				f.t.Skip("no IPv6 loopback here:", err)
+			}
+			f.t.Cleanup(func() { _ = l.Close() })
+		}, "something else is listening on [::1]", ""},
+		"replaced binary": {func(_ *fake, _ *Options) { selfExe = "/proc/self/exe" }, "was replaced", ""},
 		"old process survives": {func(f *fake, o *Options) {
 			f.deaf, f.pid, o.Version = true, 7, "dev"
 		}, "did not come up", "last journal lines"},
-		"wrong version":    {func(f *fake, _ *Options) { f.version = "1.1.0" }, "version 1.1.0, not 1.2.0", "bind: nope"},
-		"start refused":    {func(f *fake, _ *Options) { f.fail = " start " }, "refused by test", "bind: nope"},
-		"not loopback":     {func(_ *fake, o *Options) { o.Addr = "0.0.0.0:7666" }, "want a loopback", ""},
-		"database in home": {func(_ *fake, o *Options) { o.DB = filepath.Join(os.Getenv("HOME"), "h.db") }, "directory of its own", ""},
+		"wrong version":        {func(f *fake, _ *Options) { f.version = "1.1.0" }, "version 1.1.0, not 1.2.0", "bind: nope"},
+		"start refused":        {func(f *fake, _ *Options) { f.fail = " start " }, "refused by test", "bind: nope"},
+		"not loopback":         {func(_ *fake, o *Options) { o.Addr = "0.0.0.0:7666" }, "not a loopback", ""},
+		"unreachable loopback": {func(_ *fake, o *Options) { o.Addr = "127.0.0.2:7666" }, "not a loopback", ""},
+		"database in home":     {func(_ *fake, o *Options) { o.DB = filepath.Join(os.Getenv("HOME"), "h.db") }, "directory of its own", ""},
 		"temporary binary": {func(f *fake, _ *Options) {
 			p := filepath.Join(f.t.TempDir(), "omen")
 			_ = os.WriteFile(p, nil, 0o700)
@@ -197,6 +218,59 @@ func TestInstallFailures(t *testing.T) {
 				t.Fatalf("err %v, output %q", err, out.String())
 			}
 		})
+	}
+}
+
+func TestCancelledInstallStillStarts(t *testing.T) {
+	for _, tc := range []struct {
+		when, fail string
+		started    bool
+	}{{"enable omen", "", false}, {" stop ", "", true}, {" stop ", " stop ", true}, {"reset-failed", "", true}} {
+		f := newFake(t)
+		f.pid, f.fail = 7, tc.fail
+		ctx, cancel := context.WithCancel(t.Context())
+		f.during = func(call string) {
+			if strings.Contains(call, tc.when) {
+				cancel()
+			}
+		}
+		if err := Install(ctx, options(f), &bytes.Buffer{}); err == nil {
+			t.Errorf("cancelled during %q: no error", tc.when)
+		}
+		f.during = nil
+		stopped := slices.Contains(f.calls, "systemctl --user stop omen.service")
+		started := slices.Contains(f.calls, "systemctl --user start omen.service")
+		if stopped != tc.started || started != tc.started {
+			t.Errorf("cancelled during %q: %q", tc.when, f.calls)
+		}
+		cancel()
+	}
+}
+
+func TestConfigured(t *testing.T) {
+	f := newFake(t)
+	if _, _, ok := Configured(); ok {
+		t.Fatal("configured without a unit")
+	}
+	o := options(f)
+	o.DB = filepath.Join(filepath.Dir(o.DB), `100%h $X`, `my "x" \\" --db y.db`)
+	if err := Install(t.Context(), o, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if db, addr, ok := Configured(); !ok || db != o.DB || addr != o.Addr {
+		t.Errorf("got %q %q %v, want %q %q", db, addr, ok, o.DB, o.Addr)
+	}
+	path, _ := unitPath()
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, foreign, _ := strings.Cut(string(unit), "\n")
+	if err := writeUnit(path, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := Configured(); ok {
+		t.Error("read somebody else's unit")
 	}
 }
 
@@ -277,16 +351,19 @@ func TestGet(t *testing.T) {
 	if s := Get(t.Context(), f.addr, "1.3.0"); s.Current {
 		t.Fatal("an older daemon counts as current")
 	}
-	f.stop()
-	f.serve(healthz("dev"))
-	// The test binary is "this binary"; pid 1 is not running it.
-	f.pid = 1
-	if s := Get(t.Context(), f.addr, "dev"); s.Current {
-		t.Fatal("dev: another process counts as current")
-	}
-	f.pid = os.Getpid()
-	if s := Get(t.Context(), f.addr, "dev"); !s.Current {
-		t.Fatalf("dev: this very binary is not current: %+v", s)
+	selfExe = "/proc/self/exe"
+	for _, shared := range []string{"dev", "v0.0.0-20261227085159-931049fb04c5+dirty"} {
+		f.stop()
+		f.serve(healthz(shared))
+		// The test binary is "this binary"; pid 1 is not running it.
+		f.pid = 1
+		if s := Get(t.Context(), f.addr, shared); s.Current {
+			t.Fatalf("%s: another process counts as current", shared)
+		}
+		f.pid = os.Getpid()
+		if s := Get(t.Context(), f.addr, shared); !s.Current {
+			t.Fatalf("%s: this very binary is not current: %+v", shared, s)
+		}
 	}
 	f.stop()
 	f.serve(healthz("\x1b[2J"))
@@ -308,21 +385,80 @@ func TestOpenPage(t *testing.T) {
 	if _, err := PageURL(t.Context(), db, f.addr); err == nil || !strings.Contains(err.Error(), "omen daemon install") {
 		t.Fatal("no daemon:", err)
 	}
-	f.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/code" || r.Header.Get("Authorization") != "Bearer "+token {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+	// Whoever holds the port without the token learns nothing and opens nothing.
+	for name, stranger := range map[string]http.HandlerFunc{
+		"no proof":    func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
+		"wrong token": server.New(nil, slog.New(slog.DiscardHandler), f.addr, strings.Repeat("ab", 32), "dev").ServeHTTP,
+		"older build": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+	} {
+		f.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if dump, _ := httputil.DumpRequest(r, true); r.Header.Get("Authorization") != "" || bytes.Contains(dump, []byte(token)) {
+				t.Errorf("%s: the token was sent: %s", name, dump)
+			}
+			stranger(w, r)
+		}))
+		if err := OpenPage(t.Context(), db, f.addr); err == nil || f.launched != nil {
+			t.Errorf("%s: %v, launched %q", name, err, f.launched)
 		}
-		_, _ = w.Write([]byte(`{"code":"abc_123-x"}`))
-	}))
-	if err := OpenPage(t.Context(), db, f.addr); err != nil {
+		f.stop()
+	}
+
+	real := server.New(nil, slog.New(slog.DiscardHandler), f.addr, token, "dev")
+	f.serve(real)
+	_, port, _ := net.SplitHostPort(f.addr)
+	runtime := os.Getenv("XDG_RUNTIME_DIR")
+	for _, tc := range []struct{ env, dir string }{
+		{runtime, filepath.Join(runtime, "omen")},
+		{runtime, filepath.Join(runtime, "omen")}, // the second takes the place of the first
+		{"", filepath.Join(filepath.Dir(db), "run")},
+	} {
+		t.Setenv("XDG_RUNTIME_DIR", tc.env)
+		if err := OpenPage(t.Context(), db, "localhost:"+port); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.launched) != 1 || filepath.Dir(f.launched[0]) != tc.dir {
+			t.Fatalf("launched %q, want a file in %s", f.launched, tc.dir)
+		}
+		page, err := os.ReadFile(f.launched[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, _ := strings.Cut(string(page), `content="0;url=http://omen.localhost:`+port+`/#code=`)
+		code, _, _ := strings.Cut(rest, `"`)
+		if code == "" || strings.Contains(string(page), token) {
+			t.Fatalf("redirect: %s", page)
+		}
+		r := httptest.NewRequest(http.MethodPost, "http://omen.localhost:"+port+"/v1/session", strings.NewReader(`{"code":"`+code+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", "http://omen.localhost:"+port)
+		w := httptest.NewRecorder()
+		if real.ServeHTTP(w, r); w.Code != http.StatusOK {
+			t.Errorf("the code was refused: %d %s", w.Code, w.Body)
+		}
+		entries, err := os.ReadDir(tc.dir)
+		if err != nil || len(entries) != 1 {
+			t.Errorf("%d files left, %v", len(entries), err)
+		}
+		for p, mode := range map[string]os.FileMode{f.launched[0]: 0o600, tc.dir: 0o700} {
+			if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != mode {
+				t.Error(p, err)
+			}
+		}
+	}
+	f.fail = "xdg-open"
+	if err := OpenPage(t.Context(), db, f.addr); err == nil || !strings.Contains(err.Error(), "--print") {
+		t.Error("xdg-open failed:", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(filepath.Dir(db), "run")); len(entries) != 0 {
+		t.Error("the file outlived a failed launch")
+	}
+	if err := os.WriteFile(server.TokenPath(db), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, port, _ := net.SplitHostPort(f.addr)
-	if want := "http://omen.localhost:" + port + "/#code=abc_123-x"; !slices.Equal(f.launched, []string{want}) {
-		t.Fatal(f.launched, want)
+	if _, err := PageURL(t.Context(), db, f.addr); err == nil {
+		t.Error("an empty token file was used as a key")
 	}
-	for _, addr := range []string{"example.com:80", "192.168.1.2:7666", "unix:/tmp/s", "127.0.0.1:0", "127.0.0.1"} {
+	for _, addr := range []string{"127.0.0.2:7666", "example.com:80", "192.168.1.2:7666", "unix:/tmp/s", "127.0.0.1:0", "127.0.0.1"} {
 		if _, err := PageURL(t.Context(), db, addr); err == nil || !strings.Contains(err.Error(), "loopback") {
 			t.Error(addr, err)
 		}

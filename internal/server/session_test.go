@@ -16,16 +16,13 @@ const pageHost = "omen.localhost:7666"
 // What the page's own requests carry, before it has a session.
 var fromPage = map[string]string{"Host": pageHost, "Origin": "http://" + pageHost, "Sec-Fetch-Site": "same-origin"}
 
-func newCode(t *testing.T, h http.Handler) string {
+func newCode(t *testing.T) string {
 	t.Helper()
-	var got struct {
-		Code string `json:"code"`
+	code, err := NewCode(testToken, "7666")
+	if err != nil {
+		t.Fatal(err)
 	}
-	w := send(h, "POST", "/v1/code", "", bearer)
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got.Code) != 64 {
-		t.Fatalf("code: status %d, body %s", w.Code, w.Body)
-	}
-	return got.Code
+	return code
 }
 
 // login returns the headers of a logged-in page.
@@ -33,18 +30,18 @@ func login(t *testing.T, h http.Handler, hdr map[string]string) map[string]strin
 	t.Helper()
 	w := send(h, "POST", "/v1/session", `{"token":"`+testToken+`"}`, hdr)
 	var got struct {
-		CSRF string `json:"csrf"`
+		Key string `json:"key"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got.CSRF) != 64 {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got.Key) != 64 {
 		t.Fatalf("login: status %d, body %s", w.Code, w.Body)
 	}
 	cookie, _, _ := strings.Cut(w.Header().Get("Set-Cookie"), ";")
-	return with(fromPage, "Cookie", cookie, "X-CSRF-Token", got.CSRF)
+	return with(fromPage, "Cookie", cookie, "X-Omen-Key", got.Key)
 }
 
 func TestSession(t *testing.T) {
 	h := newHandler(openStore(t))
-	w := send(h, "POST", "/v1/session", `{"code":"`+newCode(t, h)+`"}`, fromPage)
+	w := send(h, "POST", "/v1/session", `{"code":"`+newCode(t)+`"}`, fromPage)
 	value, attrs, _ := strings.Cut(w.Header().Get("Set-Cookie"), ";")
 	id, named := strings.CutPrefix(value, "__Host-omen=")
 	if w.Code != 200 || !named || len(id) != 64 || attrs != " Path=/; HttpOnly; Secure; SameSite=Strict" {
@@ -55,7 +52,7 @@ func TestSession(t *testing.T) {
 	}
 
 	page := login(t, h, fromPage)
-	if w := send(h, "GET", "/v1/session", "", page); w.Code != 200 || !strings.Contains(w.Body.String(), page["X-CSRF-Token"]) {
+	if w := send(h, "GET", "/v1/session", "", page); w.Code != 204 || w.Body.Len() != 0 {
 		t.Errorf("GET /v1/session: status %d, body %s", w.Code, w.Body)
 	}
 	if w := send(h, "GET", "/v1/cast/flip", "", page); w.Code != 200 {
@@ -79,17 +76,17 @@ func TestLoginEndsTheEarlierSession(t *testing.T) {
 	if w := send(h, "POST", "/v1/session", `{"token":"wrong"}`, first); w.Code != 401 {
 		t.Fatalf("wrong token: status %d", w.Code)
 	}
-	if w := send(h, "GET", "/v1/session", "", first); w.Code != 200 {
+	if w := send(h, "GET", "/v1/session", "", first); w.Code != 204 {
 		t.Errorf("a failed login ended the session: status %d", w.Code)
 	}
 	second := login(t, h, first)
-	if second["Cookie"] == first["Cookie"] || second["X-CSRF-Token"] == first["X-CSRF-Token"] {
-		t.Error("the session id or CSRF token was carried over")
+	if second["Cookie"] == first["Cookie"] || second["X-Omen-Key"] == first["X-Omen-Key"] {
+		t.Error("the session id or page key was carried over")
 	}
 	if w := send(h, "GET", "/v1/session", "", first); w.Code != 401 {
 		t.Errorf("the earlier session lives on: status %d", w.Code)
 	}
-	if w := send(h, "GET", "/v1/session", "", second); w.Code != 200 {
+	if w := send(h, "GET", "/v1/session", "", second); w.Code != 204 {
 		t.Errorf("the new session: status %d", w.Code)
 	}
 }
@@ -97,7 +94,15 @@ func TestLoginEndsTheEarlierSession(t *testing.T) {
 func TestLoginRefusals(t *testing.T) {
 	h := newHandler(nil)
 	good := `{"token":"` + testToken + `"}`
-	used := newCode(t, h)
+	used := newCode(t)
+	forged, err := NewCode(strings.Repeat("cd", 32), "7666")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPort, err := NewCode(testToken, "7667")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if w := send(h, "POST", "/v1/session", `{"code":"`+used+`"}`, fromPage); w.Code != 200 {
 		t.Fatalf("first use: status %d", w.Code)
 	}
@@ -109,7 +114,11 @@ func TestLoginRefusals(t *testing.T) {
 		status     int
 	}{
 		{"reused code", `{"code":"` + used + `"}`, fromPage, 401},
-		{"unknown code", `{"code":"` + strings.Repeat("0", 64) + `"}`, fromPage, 401},
+		{"reused code, other bytes", `{"code":"` + used[:9] + `\n` + used[9:] + `"}`, fromPage, 401}, // the decoder skips newlines
+		{"code of another token", `{"code":"` + forged + `"}`, fromPage, 401},
+		{"code for another port", `{"code":"` + otherPort + `"}`, fromPage, 401},
+		{"short code", `{"code":"` + newCode(t)[:64] + `"}`, fromPage, 401},
+		{"junk code", `{"code":"` + strings.Repeat("0", len(used)) + `"}`, fromPage, 401},
 		{"wrong token", `{"token":"` + strings.Repeat("f", 64) + `"}`, fromPage, 401},
 		{"token sent as a code", `{"code":"` + testToken + `"}`, fromPage, 401},
 		{"both", `{"code":"x","token":"` + testToken + `"}`, fromPage, 400},
@@ -136,7 +145,7 @@ func TestLoginRefusals(t *testing.T) {
 		}
 	}
 	// A refused origin must not use up the code.
-	code := `{"code":"` + newCode(t, h) + `"}`
+	code := `{"code":"` + newCode(t) + `"}`
 	send(h, "POST", "/v1/session", code, noOrigin)
 	if w := send(h, "POST", "/v1/session", code, fromPage); w.Code != 200 {
 		t.Errorf("the code was spent by a refused request: status %d", w.Code)
@@ -163,9 +172,11 @@ func TestCookieRefusals(t *testing.T) {
 		{"wrong origin", with(page, "Origin", "http://evil.example"), 403, 403},
 		{"another port's origin", with(page, "Origin", "http://omen.localhost:3000"), 403, 403},
 		{"another allowed host's origin", with(page, "Origin", "http://"+addr), 403, 403},
-		{"no CSRF token", without("X-CSRF-Token"), 200, 403},
-		{"wrong CSRF token", with(page, "X-CSRF-Token", strings.Repeat("0", 64)), 200, 403},
-		{"another session's CSRF token", with(page, "X-CSRF-Token", other["X-CSRF-Token"]), 200, 403},
+		{"no page key", without("X-Omen-Key"), 401, 401},
+		{"wrong page key", with(page, "X-Omen-Key", strings.Repeat("0", 64)), 401, 401},
+		{"another session's page key", with(page, "X-Omen-Key", other["X-Omen-Key"]), 401, 401},
+		{"the cookie alone", map[string]string{"Host": pageHost, "Cookie": page["Cookie"]}, 401, 401},
+		{"the cookie alone, posing as the page", with(fromPage, "Cookie", page["Cookie"]), 401, 401},
 		{"on 127.0.0.1", with(page, "Host", addr, "Origin", "http://"+addr), 401, 401},
 		{"on localhost", with(page, "Host", "localhost:7666", "Origin", "http://localhost:7666"), 401, 401},
 		{"no Sec-Fetch-Site", without("Sec-Fetch-Site"), 401, 401},
@@ -186,16 +197,12 @@ func TestCookieRefusals(t *testing.T) {
 			t.Errorf("%s: DELETE status %d, want %d (%s)", c.name, w.Code, c.destroy, w.Body)
 		}
 	}
-	for _, target := range []string{"/v1/code", "/v1/profiles", "/v1/profile-data"} {
-		if w := send(h, "POST", target, `{}`, without("X-CSRF-Token")); w.Code != 401 && w.Code != 403 {
-			t.Errorf("POST %s without a CSRF token: status %d", target, w.Code)
+	for _, target := range []string{"POST /v1/profiles", "POST /v1/profile-data", "GET /v1/session", "DELETE /v1/session"} {
+		method, path, _ := strings.Cut(target, " ")
+		w := send(h, method, path, "", without("X-Omen-Key"))
+		if w.Code != 401 || strings.Contains(w.Body.String(), page["X-Omen-Key"]) {
+			t.Errorf("%s without the page key: status %d, body %s", target, w.Code, w.Body)
 		}
-	}
-	if w := send(h, "POST", "/v1/code", "", page); w.Code != 401 {
-		t.Errorf("a session made a login code: status %d", w.Code)
-	}
-	if w := send(h, "DELETE", "/v1/session", "", without("X-CSRF-Token")); w.Code != 403 {
-		t.Errorf("logout without a CSRF token: status %d", w.Code)
 	}
 	for _, method := range []string{"GET", "DELETE"} {
 		if w := send(h, method, "/v1/session", "", bearer); w.Code != 401 {
@@ -225,7 +232,7 @@ func TestSessionTimeouts(t *testing.T) {
 			h := newHandler(nil)
 			page := login(t, h, fromPage)
 			time.Sleep(sessionIdle - time.Second)
-			if got := status(h, page); got != 200 {
+			if got := status(h, page); got != 204 {
 				t.Errorf("just under the idle limit: status %d", got)
 			}
 			time.Sleep(sessionIdle)
@@ -240,7 +247,7 @@ func TestSessionTimeouts(t *testing.T) {
 			page := login(t, h, fromPage)
 			for range 71 {
 				time.Sleep(time.Hour)
-				if got := status(h, page); got != 200 {
+				if got := status(h, page); got != 204 {
 					t.Fatalf("a session in use ended early: status %d", got)
 				}
 			}
@@ -252,15 +259,38 @@ func TestSessionTimeouts(t *testing.T) {
 	})
 	t.Run("code", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			h := newHandler(nil)
-			early, late := newCode(t, h), newCode(t, h)
-			time.Sleep(codeLife - time.Second)
-			if w := send(h, "POST", "/v1/session", `{"code":"`+early+`"}`, fromPage); w.Code != 200 {
-				t.Errorf("just under the limit: status %d", w.Code)
+			redeem := func(h http.Handler, code string) int {
+				return send(h, "POST", "/v1/session", `{"code":"`+code+`"}`, fromPage).Code
 			}
-			time.Sleep(time.Second)
-			if w := send(h, "POST", "/v1/session", `{"code":"`+late+`"}`, fromPage); w.Code != 401 {
-				t.Errorf("expired code: status %d", w.Code)
+			old := newHandler(nil)
+			early, late := newCode(t), newCode(t)
+			time.Sleep(codeLife)
+			if got := redeem(old, early); got != 200 {
+				t.Errorf("at the limit: status %d", got)
+			}
+			if got := redeem(old, early); got != 401 {
+				t.Errorf("replay at the limit: status %d", got)
+			}
+			time.Sleep(1)
+			if got := redeem(old, late); got != 401 {
+				t.Errorf("expired code: status %d", got)
+			}
+			if got := redeem(old, early); got != 401 {
+				t.Errorf("expired replay: status %d", got)
+			}
+
+			// A restart forgets which codes were used, so it refuses all from before it.
+			before := newCode(t)
+			if got := redeem(old, before); got != 200 {
+				t.Errorf("before the restart: status %d", got)
+			}
+			time.Sleep(1)
+			restarted := newHandler(nil)
+			if got := redeem(restarted, before); got != 401 {
+				t.Errorf("a code from before the start: status %d", got)
+			}
+			if got := redeem(restarted, newCode(t)); got != 200 {
+				t.Errorf("a code from after the start: status %d", got)
 			}
 		})
 	})
@@ -268,18 +298,16 @@ func TestSessionTimeouts(t *testing.T) {
 
 func TestSessionCaps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := &api{log: slog.New(slog.DiscardHandler), token: testToken, host: pageHost, sessions: newSessions()}
-		h := a.handler(allowedHosts(addr))
-		for range maxCodes {
-			newCode(t, h)
+		a := &api{log: slog.New(slog.DiscardHandler), token: testToken, host: pageHost, port: "7666", sessions: newSessions()}
+		h := a.handler(allowedHosts(a.port))
+		for i := range maxUsedCodes + 1 {
+			if got := a.redeem(newCode(t)); got != (i < maxUsedCodes) {
+				t.Errorf("code %d: %v", i+1, got)
+			}
 		}
-		if w := send(h, "POST", "/v1/code", "", bearer); w.Code != 429 {
-			t.Errorf("code %d: status %d", maxCodes+1, w.Code)
-		}
-		time.Sleep(codeLife)
-		newCode(t, h)
-		if len(a.sessions.codes) != 1 {
-			t.Errorf("%d codes kept after they expired", len(a.sessions.codes))
+		time.Sleep(codeLife + 1)
+		if !a.redeem(newCode(t)) || len(a.sessions.spent) != 1 {
+			t.Errorf("%d used codes kept after they expired", len(a.sessions.spent))
 		}
 
 		pages := []map[string]string{}
@@ -288,7 +316,7 @@ func TestSessionCaps(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		for i, page := range pages {
-			want := 200
+			want := 204
 			if i == 0 {
 				want = 401
 			}

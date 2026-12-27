@@ -14,29 +14,29 @@ import (
 
 const (
 	cookieName      = "__Host-omen"
-	maxCodes        = 16
-	codeLife        = time.Minute
+	keyHeader       = "X-Omen-Key"
 	maxSessions     = 32
 	sessionIdle     = 24 * time.Hour
 	sessionLifetime = 72 * time.Hour
 )
 
 type session struct {
-	csrf          string
+	key           [sha256.Size]byte // digest of the page key
 	created, used time.Time
 }
 
-// sessions holds the browser logins and the one-time codes that start them, in
-// memory only: a restart logs everyone out. Both are keyed by digest, so the
-// maps hold nothing that could be replayed and lookups leak no prefix by timing.
+// sessions holds the browser logins and the nonces of the codes that started
+// them, in memory only: a restart logs everyone out. Ids and keys are kept as
+// digests, so there is nothing to replay and lookups leak no prefix by timing.
 type sessions struct {
-	mu    sync.Mutex // guards the maps
-	live  map[[sha256.Size]byte]session
-	codes map[[sha256.Size]byte]time.Time // when each expires
+	started time.Time  // with its monotonic reading
+	mu      sync.Mutex // guards the maps
+	live    map[[sha256.Size]byte]session
+	spent   map[[nonceLen]byte]time.Time // used codes and when each was made
 }
 
 func newSessions() *sessions {
-	return &sessions{live: map[[sha256.Size]byte]session{}, codes: map[[sha256.Size]byte]time.Time{}}
+	return &sessions{started: time.Now(), live: map[[sha256.Size]byte]session{}, spent: map[[nonceLen]byte]time.Time{}}
 }
 
 // wallClock drops the monotonic reading, which stands still while the machine
@@ -57,36 +57,8 @@ func (s session) expired(now time.Time) bool {
 	return now.Sub(s.used) >= sessionIdle || now.Sub(s.created) >= sessionLifetime
 }
 
-// newCode reports false when maxCodes are waiting to be used.
-func (s *sessions) newCode() (string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := wallClock()
-	for k, expires := range s.codes {
-		if !now.Before(expires) {
-			delete(s.codes, k)
-		}
-	}
-	if len(s.codes) >= maxCodes {
-		return "", false
-	}
-	code := newSecret()
-	s.codes[digest(code)] = now.Add(codeLife)
-	return code, true
-}
-
-// redeem uses a code up, valid or not.
-func (s *sessions) redeem(code string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := digest(code)
-	expires, ok := s.codes[k]
-	delete(s.codes, k)
-	return ok && wallClock().Before(expires)
-}
-
 // start drops expired sessions, then the oldest one if there is still no room.
-func (s *sessions) start() (id, csrf string) {
+func (s *sessions) start() (id, key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := wallClock()
@@ -101,28 +73,32 @@ func (s *sessions) start() (id, csrf string) {
 	if len(s.live) >= maxSessions {
 		delete(s.live, oldest)
 	}
-	id, csrf = newSecret(), newSecret()
-	s.live[digest(id)] = session{csrf, now, now}
-	return id, csrf
+	id, key = newSecret(), newSecret()
+	s.live[digest(id)] = session{digest(key), now, now}
+	return id, key
 }
 
-// touch returns the CSRF token of a live session and restarts its idle time.
-func (s *sessions) touch(id string) (csrf string, ok bool) {
+// touch reports whether id is a live session with that page key, and restarts
+// its idle time if so.
+func (s *sessions) touch(id, key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := digest(id)
+	k, got := digest(id), digest(key)
 	v, ok := s.live[k]
 	if !ok {
-		return "", false
+		return false
 	}
 	now := wallClock()
 	if v.expired(now) {
 		delete(s.live, k)
-		return "", false
+		return false
+	}
+	if subtle.ConstantTimeCompare(got[:], v.key[:]) != 1 {
+		return false
 	}
 	v.used = now
 	s.live[k] = v
-	return v.csrf, true
+	return true
 }
 
 func (s *sessions) end(id string) {
@@ -138,7 +114,6 @@ type access int
 const (
 	private     access = iota // the bearer token or a session
 	public                    // anyone who passes secure
-	bearerOnly                // the bearer token
 	sessionOnly               // a session
 )
 
@@ -155,21 +130,11 @@ func (a *api) admit(need access, r *http.Request) (status int, msg string) {
 		}
 		return http.StatusUnauthorized, "wrong bearer token"
 	}
-	if need == bearerOnly {
-		return http.StatusUnauthorized, "this needs the bearer token"
-	}
-	csrf, ok := a.session(r)
-	if !ok {
+	if !a.loggedIn(r) {
 		return http.StatusUnauthorized, "not logged in"
 	}
-	if r.Method == http.MethodGet {
-		return 0, ""
-	}
-	if r.Header.Get("Origin") != "http://"+a.host {
+	if r.Method != http.MethodGet && r.Header.Get("Origin") != "http://"+a.host {
 		return http.StatusForbidden, "missing or wrong origin"
-	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrf)) != 1 {
-		return http.StatusForbidden, "missing or wrong CSRF token"
 	}
 	return 0, ""
 }
@@ -179,25 +144,14 @@ func (a *api) isToken(got string) bool {
 	return a.token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) == 1
 }
 
-// session returns the CSRF token of the session r's cookie names. A cookie
-// counts only on the page's own host and from the page itself: other programs
-// on this machine serve pages from localhost too, on other ports.
-func (a *api) session(r *http.Request) (csrf string, ok bool) {
+// loggedIn checks r's session. A cookie counts only on the page's own host,
+// from the page itself, and with the page key: browsers send the cookie to
+// every port of omen.localhost, but keep the page's storage to its own.
+func (a *api) loggedIn(r *http.Request) bool {
 	cookies := r.CookiesNamed(cookieName)
-	if strings.ToLower(r.Host) != a.host || len(cookies) != 1 ||
-		!slices.Equal(r.Header.Values("Sec-Fetch-Site"), []string{"same-origin"}) {
-		return "", false
-	}
-	return a.sessions.touch(cookies[0].Value)
-}
-
-func (a *api) newCode(w http.ResponseWriter, _ *http.Request) {
-	code, ok := a.sessions.newCode()
-	if !ok {
-		writeErr(w, http.StatusTooManyRequests, "too many unused codes; wait a minute")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"code": code})
+	return strings.ToLower(r.Host) == a.host && len(cookies) == 1 &&
+		slices.Equal(r.Header.Values("Sec-Fetch-Site"), []string{"same-origin"}) &&
+		a.sessions.touch(cookies[0].Value, r.Header.Get(keyHeader))
 }
 
 func (a *api) login(w http.ResponseWriter, r *http.Request) {
@@ -216,23 +170,14 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "send either a code or a token")
 		return
 	}
-	if !a.isToken(in.Token) && !a.sessions.redeem(in.Code) {
+	if !a.isToken(in.Token) && !a.redeem(in.Code) {
 		writeErr(w, http.StatusUnauthorized, "that was not accepted")
 		return
 	}
 	a.endSessions(r)
-	id, csrf := a.sessions.start()
+	id, key := a.sessions.start()
 	setCookie(w, id, 0)
-	writeJSON(w, http.StatusOK, map[string]string{"csrf": csrf})
-}
-
-func (a *api) sessionInfo(w http.ResponseWriter, r *http.Request) {
-	csrf, ok := a.session(r)
-	if !ok { // it ended since admit looked
-		writeErr(w, http.StatusUnauthorized, "not logged in")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"csrf": csrf})
+	writeJSON(w, http.StatusOK, map[string]string{"key": key})
 }
 
 func (a *api) logout(w http.ResponseWriter, r *http.Request) {

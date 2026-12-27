@@ -16,11 +16,11 @@ var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Serve the oracles and the history as JSON over HTTP, with a web UI",
 	Long: `Serve every oracle, the profiles and the history on a local HTTP port, in the
-foreground. It listens on this machine only: any address but a loopback one is
-refused. Open http://omen.localhost:7666/ in a browser for the web UI. TCP
-clients need the bearer token in the file named token next to the database, and
-so does the page. A unix:PATH address needs no token; the socket is 0600 in a
-0700 directory.`,
+foreground. It listens on this machine only, on 127.0.0.1 and [::1] at the same
+port, and refuses any other address. Run omen open for the web UI, signed in.
+Other TCP clients need the bearer token in the file named token next to the
+database. A unix:PATH address needs no token; the socket is 0600 in a 0700
+directory.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		addr, _ := cmd.Flags().GetString("addr")
@@ -54,6 +54,6 @@ so does the page. A unix:PATH address needs no token; the socket is 0600 in a
 }
 
 func init() {
-	serveCmd.Flags().String("addr", "127.0.0.1:7666", "address to listen on: a loopback host:port, or unix:PATH for a socket")
+	serveCmd.Flags().String("addr", "127.0.0.1:7666", "address to listen on: 127.0.0.1, localhost or [::1] with a port, or unix:PATH for a socket")
 	rootCmd.AddCommand(serveCmd)
 }

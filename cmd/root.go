@@ -100,22 +100,26 @@ func tuiEnv(cmd *cobra.Command) tui.Env {
 		},
 	}
 	env.Status = func(ctx context.Context) tui.DaemonStatus {
-		s := daemon.Get(ctx, daemon.DefaultAddr, version)
+		_, addr, err := daemonTarget(cmd)
+		if err != nil {
+			return tui.DaemonStatus{}
+		}
+		s := daemon.Get(ctx, addr, version)
 		return tui.DaemonStatus{Installed: s.Installed, Up: s.Version != "", Current: s.Current, Version: s.Version, Addr: s.Addr}
 	}
 	env.Install = func(ctx context.Context, w io.Writer) error {
-		db, err := dbPath(cmd)
+		db, addr, err := daemonTarget(cmd)
 		if err != nil {
 			return err
 		}
-		return daemon.Install(ctx, daemon.Options{DB: db, Addr: daemon.DefaultAddr, Version: version}, w)
+		return daemon.Install(ctx, daemon.Options{DB: db, Addr: addr, Version: version}, w)
 	}
 	env.OpenPage = func(ctx context.Context) error {
-		db, err := dbPath(cmd)
+		db, addr, err := daemonTarget(cmd)
 		if err != nil {
 			return err
 		}
-		return daemon.OpenPage(ctx, db, daemon.DefaultAddr)
+		return daemon.OpenPage(ctx, db, addr)
 	}
 	if off, _ := cmd.Flags().GetBool("no-history"); off {
 		return env

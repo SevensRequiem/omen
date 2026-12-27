@@ -26,18 +26,22 @@ var healthWait = 10 * time.Second
 // only once the new process answers with this version. Running it again is how
 // the daemon is upgraded.
 func Install(ctx context.Context, o Options, w io.Writer) error {
-	if _, err := checkAddr(o.Addr); err != nil {
+	addr, port, err := checkAddr(o.Addr)
+	if err != nil {
 		return err
 	}
 	bin, err := binaryPath()
 	if err != nil {
 		return err
 	}
+	if err := checkReplaced(bin); err != nil {
+		return err
+	}
 	db, err := prepareDB(o.DB)
 	if err != nil {
 		return err
 	}
-	unit, err := renderUnit(bin, db, o.Addr)
+	unit, err := renderUnit(bin, db, addr)
 	if err != nil {
 		return err
 	}
@@ -63,29 +67,47 @@ func Install(ctx context.Context, o Options, w io.Writer) error {
 	}
 
 	// Stop, look, start rather than restart: with the service down, anything
-	// still listening is a stranger whose answer would pass for ours.
+	// still listening is a stranger whose answer would pass for ours. From the
+	// stop to the start the caller can no longer cancel, or a daemon that was
+	// up would stay down.
 	before := mainPID(ctx)
-	if _, err := run(ctx, "systemctl", "--user", "stop", unitName); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", o.Addr); err == nil {
-		_ = conn.Close()
-		return fmt.Errorf("something else is listening on %s (an `omen serve` in a terminal?); stop it and run this again", o.Addr)
+	if err := runAnyway(ctx, "systemctl", "--user", "stop", unitName); err != nil {
+		_ = runAnyway(ctx, "systemctl", "--user", "start", unitName) // it may have stopped all the same
+		return err
+	}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		at := net.JoinHostPort(host, port)
+		if conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.WithoutCancel(ctx), "tcp", at); err == nil {
+			_ = conn.Close()
+			return fmt.Errorf("something else is listening on %s (an `omen serve` in a terminal?), so the daemon is stopped; end that and run this again", at)
+		}
 	}
 	// Clears a start limit left by an earlier crash loop; fails when there is none.
-	_, _ = run(ctx, "systemctl", "--user", "reset-failed", unitName)
-	if _, err := run(ctx, "systemctl", "--user", "start", unitName); err != nil {
+	_ = runAnyway(ctx, "systemctl", "--user", "reset-failed", unitName)
+	if err := runAnyway(ctx, "systemctl", "--user", "start", unitName); err != nil {
 		showJournal(ctx, w)
 		return err
 	}
-	if _, err := run(ctx, "loginctl", "enable-linger"); err != nil {
+	if err := runAnyway(ctx, "loginctl", "enable-linger"); err != nil {
 		_, _ = fmt.Fprintln(w, "warning: the daemon will stop at logout and not start at boot, because lingering could not be enabled:", err)
 	}
-	if err := waitUp(ctx, o.Addr, o.Version, before, w); err != nil {
+	if err := waitUp(ctx, addr, o.Version, before, w); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(w, "omen %s is running on %s\n", o.Version, o.Addr)
+	_, _ = fmt.Fprintf(w, "omen %s is running on %s\n", o.Version, addr)
 	return nil
+}
+
+// runAnyway runs a program to its end even when ctx is cancelled. The limit is
+// above the 90 s systemd gives a service to stop.
+func runAnyway(ctx context.Context, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	_, err := run(ctx, name, args...)
+	return err
 }
 
 // waitUp polls until a process other than before answers, with version want
@@ -130,7 +152,8 @@ func showJournal(ctx context.Context, w io.Writer) {
 
 // Restart restarts the installed service and waits for the new process.
 func Restart(ctx context.Context, addr string, w io.Writer) error {
-	if _, err := checkAddr(addr); err != nil {
+	addr, _, err := checkAddr(addr)
+	if err != nil {
 		return err
 	}
 	path, err := unitPath()

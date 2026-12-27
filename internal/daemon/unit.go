@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,8 +18,34 @@ const unitName = "omen.service"
 //go:embed omen.service
 var unitTemplate string
 
-// executable is replaced by tests, whose own binary is a temporary one.
-var executable = os.Executable
+// Both are replaced by tests, whose own binary is a temporary one. selfExe
+// leads to the running file even after its path has gone to another.
+var (
+	executable = os.Executable
+	selfExe    = "/proc/self/exe"
+)
+
+// execLine matches what renderUnit writes.
+var execLine = regexp.MustCompile(`(?m)^ExecStart=:"(?:[^"\\]|\\.)*" serve --addr "((?:[^"\\]|\\.)*)" --db "((?:[^"\\]|\\.)*)"$`)
+
+// Configured returns the database and address the installed service was given.
+// ok is false without a unit, or with one omen did not write.
+func Configured() (db, addr string, ok bool) {
+	path, err := unitPath()
+	if err != nil {
+		return "", "", false
+	}
+	unit, err := os.ReadFile(path) // #nosec G304 -- the user's own unit file
+	if err != nil || !ours(unit) {
+		return "", "", false
+	}
+	m := execLine.FindSubmatch(unit)
+	if m == nil {
+		return "", "", false
+	}
+	unquote := strings.NewReplacer(`\\`, `\`, `\"`, `"`, `%%`, `%`)
+	return unquote.Replace(string(m[2])), unquote.Replace(string(m[1])), true
+}
 
 func unitPath() (string, error) {
 	dir, err := os.UserConfigDir()
@@ -78,6 +105,19 @@ func binaryPath() (string, error) {
 		return "", fmt.Errorf("%s is a temporary build; put omen somewhere lasting (go install, or go build -o) and run it from there", exe)
 	}
 	return exe, nil
+}
+
+// checkReplaced refuses when the file at bin is no longer the program that is
+// running: the unit would start another build than the one asking for it.
+func checkReplaced(bin string) error {
+	mine, err := os.Stat(selfExe)
+	if err != nil {
+		return fmt.Errorf("find this binary: %w", err)
+	}
+	if there, err := os.Stat(bin); err != nil || !os.SameFile(there, mine) {
+		return fmt.Errorf("%s was replaced while this omen was running; quit, start omen again and install from there", bin)
+	}
+	return nil
 }
 
 func within(path, dir string) bool {

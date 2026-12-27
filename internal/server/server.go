@@ -20,8 +20,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +47,7 @@ type api struct {
 	token    string
 	version  string
 	host     string // the page's host and port; empty on a Unix socket, which needs no login
+	port     string
 	sessions *sessions
 }
 
@@ -59,17 +58,16 @@ type route struct {
 }
 
 // New builds the handler. addr is the TCP address the service listens on; its
-// host is accepted in the Host header next to the loopback names. An empty
-// addr means a Unix socket: no Host check, no token and no sessions. A nil
+// port is the one the Host header must name. An empty addr means a Unix socket: no Host check, no token and no sessions. A nil
 // store disables history and profiles: the routes answer 404 and casts are not
 // recorded.
 func New(store *history.Store, logger *slog.Logger, addr, token, version string) http.Handler {
 	a := &api{store: store, log: logger, token: token, version: version, sessions: newSessions()}
 	var hosts map[string]bool
 	if addr != "" {
-		_, port, _ := net.SplitHostPort(addr)
-		a.host = net.JoinHostPort("omen.localhost", port)
-		hosts = allowedHosts(addr)
+		_, a.port, _ = net.SplitHostPort(addr)
+		a.host = net.JoinHostPort("omen.localhost", a.port)
+		hosts = allowedHosts(a.port)
 	}
 	return a.handler(hosts)
 }
@@ -117,9 +115,9 @@ func (a *api) routes() []route {
 	}
 	if a.host != "" {
 		routes = append(routes,
-			route{"POST /v1/code", bearerOnly, a.newCode},
+			route{"GET /v1/proof", public, a.proof},
 			route{"POST /v1/session", public, a.login}, // checks the host, the origin and the secret itself
-			route{"GET /v1/session", sessionOnly, a.sessionInfo},
+			route{"GET /v1/session", sessionOnly, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }},
 			route{"DELETE /v1/session", sessionOnly, a.logout})
 	}
 	return routes
@@ -195,13 +193,10 @@ func (a *api) logged(mux *http.ServeMux, next http.Handler) http.Handler {
 	})
 }
 
-func allowedHosts(addr string) map[string]bool {
-	host, port, _ := net.SplitHostPort(addr)
+func allowedHosts(port string) map[string]bool {
 	ok := map[string]bool{}
-	for _, h := range []string{"omen.localhost", "localhost", "127.0.0.1", "::1", strings.ToLower(host)} {
-		if h != "" {
-			ok[net.JoinHostPort(h, port)] = true
-		}
+	for _, h := range []string{"omen.localhost", "localhost", "127.0.0.1", "::1"} {
+		ok[net.JoinHostPort(h, port)] = true
 	}
 	return ok
 }
@@ -453,52 +448,48 @@ func (a *api) clearHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // Serve listens on addr until ctx is cancelled, then drains in-flight
-// requests. addr is a loopback host:port, or unix:PATH for a socket. token is
-// required for TCP and ignored for a socket.
+// requests. addr is a loopback host:port, served on both loopback addresses,
+// or unix:PATH for a socket. token is required for TCP and ignored for a socket.
 func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.Logger, token, version string) error {
-	var ln net.Listener
+	var lns []net.Listener
 	var handler http.Handler
 	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
-		var err error
-		if ln, err = listenUnix(path); err != nil {
+		ln, err := listenUnix(path)
+		if err != nil {
 			return err
 		}
+		lns = []net.Listener{ln}
 		handler = New(store, logger, "", "", version)
 	} else {
 		if token == "" {
 			return errors.New("serve: a TCP listener needs a token")
 		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
+		var port string
+		var err error
+		if lns, port, err = listenLoopback(addr); err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
-		if host == "localhost" {
-			host = "127.0.0.1" // not left to the resolver, which could answer anything
-		}
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("serve: %s is not a loopback address; omen only listens on this machine, such as on 127.0.0.1:7666", addr)
-		}
-		if ln, err = net.Listen("tcp", net.JoinHostPort(host, port)); err != nil {
-			return err
-		}
-		_, port, _ = net.SplitHostPort(ln.Addr().String())
-		handler = New(store, logger, net.JoinHostPort(host, port), token, version)
+		handler = New(store, logger, net.JoinHostPort("127.0.0.1", port), token, version)
 	}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout:       15 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		// Otherwise net/http answers OPTIONS * itself, around every check.
 		DisableGeneralOptionsHandler: true,
 	}
-	logger.Info("listening", slog.String("addr", ln.Addr().String()), slog.Bool("history", store != nil))
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
+	errc := make(chan error, len(lns))
+	slots := make(chan struct{}, maxConns)
+	for _, ln := range lns {
+		logger.Info("listening", slog.String("addr", ln.Addr().String()), slog.Bool("history", store != nil))
+		go func() { errc <- srv.Serve(limitListener{ln, slots}) }()
+	}
 	select {
-	case err := <-errc:
+	case err := <-errc: // half a service is none: the lost address is free for a stranger
+		_ = srv.Close()
 		return err
 	case <-ctx.Done():
 	}
@@ -507,39 +498,10 @@ func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.
 	if err := srv.Shutdown(shut); err != nil {
 		return err
 	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	for range lns {
+		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	return nil
-}
-
-// listenUnix makes the socket reachable by this user only. Closing the
-// listener unlinks it.
-func listenUnix(path string) (net.Listener, error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if fi, err := os.Stat(dir); err != nil {
-		return nil, err
-	} else if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("socket directory %s must not be accessible to group or others (chmod 700)", dir)
-	}
-	if fi, err := os.Lstat(path); err == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			return nil, fmt.Errorf("%s exists and is not a socket", path)
-		}
-		if err := os.Remove(path); err != nil {
-			return nil, err
-		}
-	}
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	return ln, nil
 }

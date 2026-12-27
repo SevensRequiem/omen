@@ -20,11 +20,11 @@ func profileJSON(name string) string {
 // Every route is tried without a login, so one added without saying who may
 // use it shows up here.
 func TestRoutesAreClosedByDefault(t *testing.T) {
-	open := map[string]bool{"GET /{$}": true, "GET /static/{file...}": true, "GET /healthz": true, "GET /v1/{$}": true, "POST /v1/session": true}
+	open := map[string]bool{"GET /{$}": true, "GET /static/{file...}": true, "GET /healthz": true, "GET /v1/{$}": true, "GET /v1/proof": true, "POST /v1/session": true}
 	fill := strings.NewReplacer("{$}", "", "{file...}", "app.js", "{oracle}", "flip", "{name}", "ada", "{id}", "1")
 	for _, token := range []string{testToken, ""} {
-		a := &api{store: openStore(t), log: slog.New(slog.DiscardHandler), token: token, host: pageHost, sessions: newSessions()}
-		h := a.handler(allowedHosts(addr))
+		a := &api{store: openStore(t), log: slog.New(slog.DiscardHandler), token: token, host: pageHost, port: "7666", sessions: newSessions()}
+		h := a.handler(allowedHosts(a.port))
 		for _, rt := range a.routes() {
 			if open[rt.pattern] != (rt.need == public) {
 				t.Errorf("%s: access %v", rt.pattern, rt.need)
@@ -267,7 +267,7 @@ func TestUnixHasNoSessions(t *testing.T) {
 		{"GET", "/v1/profile-data", nil, 200},
 		{"DELETE", "/v1/history", nil, 204},
 		{"GET", "/", nil, 200},
-		{"POST", "/v1/code", nil, 404},
+		{"GET", "/v1/proof?challenge=" + strings.Repeat("0", 64), nil, 404},
 		{"GET", "/v1/session", nil, 404},
 		{"POST", "/v1/session", nil, 404},
 		{"DELETE", "/v1/session", nil, 404},
@@ -284,7 +284,7 @@ func TestServeRefusesNonLoopback(t *testing.T) {
 	// Already cancelled, so an address let through by mistake is not left open.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, bad := range []string{":0", "0.0.0.0:0", "[::]:0", "192.168.1.2:0", "10.0.0.1:0", "example.com:0", "omen.localhost:0", "127.1:0", "127.0.0.1", ""} {
+	for _, bad := range []string{":0", "0.0.0.0:0", "[::]:0", "192.168.1.2:0", "10.0.0.1:0", "example.com:0", "omen.localhost:0", "127.1:0", "127.0.0.2:0", "[::ffff:127.0.0.1]:0", "127.0.0.1:http", "127.0.0.1", ""} {
 		if err := Serve(ctx, bad, nil, slog.New(slog.DiscardHandler), testToken, "dev"); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
@@ -301,7 +301,7 @@ func TestLogHoldsNothingPrivate(t *testing.T) {
 	var log bytes.Buffer
 	store := openStore(t)
 	h := New(store, slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})), addr, testToken, "dev")
-	code := newCode(t, h)
+	code := newCode(t)
 	send(h, "POST", "/v1/session", `{"code":"`+code+`"}`, fromPage)
 	page := login(t, h, fromPage)
 	requests := func() {
@@ -347,7 +347,7 @@ func TestLogHoldsNothingPrivate(t *testing.T) {
 	}
 	_, id, _ := strings.Cut(page["Cookie"], "=")
 	for what, private := range map[string]string{
-		"token": testToken, "code": code, "session id": id, "CSRF token": page["X-CSRF-Token"], "cookie": cookieName,
+		"token": testToken, "code": code, "session id": id, "page key": page["X-Omen-Key"], "cookie": cookieName,
 		"profile name": "ada", "new profile name": "lovelace", "label": "Ada", "place": "London", "note": "tall", "birth date": "1915-12",
 	} {
 		if i := strings.Index(out, private); i >= 0 {

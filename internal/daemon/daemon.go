@@ -7,10 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -34,7 +31,7 @@ type Status struct {
 	Current   bool   `json:"current"`
 }
 
-// No proxy and no redirects: the token goes to the loopback address or nowhere.
+// No proxy and no redirects: requests go to the loopback address or nowhere.
 var client = &http.Client{
 	Timeout:       5 * time.Second,
 	Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
@@ -47,6 +44,11 @@ var run = func(ctx context.Context, name string, args ...string) ([]byte, error)
 		return nil, launch(ctx, name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed program names, separate arguments
+	if name == "systemctl" {
+		// Ctrl-c during an install must not cut a stop or start short. Not for
+		// loginctl, which may ask for a password on the terminal.
+		ownSession(cmd)
+	}
 	cmd.WaitDelay = 200 * time.Millisecond
 	out, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) > 0 {
@@ -62,6 +64,7 @@ var run = func(ctx context.Context, name string, args ...string) ([]byte, error)
 // quick failure is reported.
 func launch(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) // #nosec G204 -- fixed program names, separate arguments
+	ownSession(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -78,17 +81,13 @@ func launch(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-// checkAddr keeps every request, and so the token, on this machine.
-func checkAddr(addr string) (port string, err error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err == nil {
-		ip := net.ParseIP(host)
-		n, perr := strconv.ParseUint(port, 10, 16)
-		if (host == "localhost" || ip != nil && ip.IsLoopback()) && perr == nil && n > 0 {
-			return port, nil
-		}
+// checkAddr keeps every request on this machine, and returns the address to dial.
+func checkAddr(addr string) (canonical, port string, err error) {
+	canonical, port, err = server.LoopbackAddr(addr)
+	if err == nil && port == "0" {
+		err = fmt.Errorf("address %q: a loopback address with a fixed port is needed, like %s", addr, DefaultAddr)
 	}
-	return "", fmt.Errorf("address %q: want a loopback host and port, like %s", addr, DefaultAddr)
+	return canonical, port, err
 }
 
 // health returns the running version, empty when nothing answers as omen. A
@@ -134,12 +133,13 @@ func runsThisBinary(pid int) bool {
 	if err != nil {
 		return false
 	}
-	mine, err := os.Stat("/proc/self/exe")
+	mine, err := os.Stat(selfExe)
 	return err == nil && os.SameFile(theirs, mine)
 }
 
 // Get reports on the service in under two seconds; what can't be learned is
-// false or empty. Unstamped builds all call themselves "dev", so for those
+// false or empty. Unstamped builds all call themselves "dev", and builds with
+// uncommitted changes share their commit's version plus "+dirty", so for those
 // Current also needs the service's process to be running this very file.
 func Get(ctx context.Context, addr, version string) Status {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -160,74 +160,15 @@ func Get(ctx context.Context, addr, version string) Status {
 		s.Linger = strings.TrimSpace(string(out)) == "yes"
 	})
 	wg.Go(func() {
-		if _, err := checkAddr(addr); err == nil {
-			s.Version = health(ctx, addr)
+		if at, _, err := checkAddr(addr); err == nil {
+			s.Version = health(ctx, at)
 		}
 	})
-	if version == "dev" {
+	shared := version == "dev" || strings.HasSuffix(version, "dirty")
+	if shared {
 		wg.Go(func() { pid = mainPID(ctx) })
 	}
 	wg.Wait()
-	s.Current = s.Version != "" && s.Version == version && (version != "dev" || runsThisBinary(pid))
+	s.Current = s.Version != "" && s.Version == version && (!shared || runsThisBinary(pid))
 	return s
-}
-
-// PageURL asks the daemon for a one-time code and returns the address that
-// signs a browser in with it.
-func PageURL(ctx context.Context, dbPath, addr string) (string, error) {
-	port, err := checkAddr(addr)
-	if err != nil {
-		return "", err
-	}
-	db, err := realDB(dbPath)
-	if err != nil {
-		return "", err
-	}
-	const install = "run `omen daemon install`"
-	raw, err := os.ReadFile(server.TokenPath(db)) // #nosec G304 -- the operator's own token path
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("no token beside %s, so no daemon has run on it: %s", db, install)
-	}
-	if err != nil {
-		return "", fmt.Errorf("read token: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/v1/code", nil)
-	if err != nil {
-		return "", fmt.Errorf("sign in: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(raw)))
-	res, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("no daemon answering at %s: %s (%w)", addr, install, err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	switch res.StatusCode {
-	case http.StatusOK, http.StatusCreated:
-	case http.StatusUnauthorized:
-		return "", fmt.Errorf("the daemon at %s refused the token; it may be serving another database: %s", addr, install)
-	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		return "", fmt.Errorf("the daemon at %s is an older build: %s", addr, install)
-	default:
-		return "", fmt.Errorf("sign in: the daemon answered %s", res.Status)
-	}
-	var body struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&body); err != nil || body.Code == "" {
-		return "", errors.New("sign in: the daemon sent no code")
-	}
-	u := url.URL{Scheme: "http", Host: net.JoinHostPort("omen.localhost", port), Path: "/", Fragment: "code=" + body.Code}
-	return u.String(), nil
-}
-
-// OpenPage opens the web page, signed in, in the desktop's browser.
-func OpenPage(ctx context.Context, dbPath, addr string) error {
-	page, err := PageURL(ctx, dbPath, addr)
-	if err != nil {
-		return err
-	}
-	if _, err := run(ctx, "xdg-open", page); err != nil {
-		return fmt.Errorf("open the browser (`omen open --print` shows the address): %w", err)
-	}
-	return nil
 }
