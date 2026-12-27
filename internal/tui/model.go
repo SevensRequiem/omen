@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/SevensRequiem/omen/internal/history"
@@ -95,6 +96,8 @@ type model struct {
 	status     *DaemonStatus
 	statusSlot slot
 	installing bool
+	// leaving means quit was asked for during an install.
+	leaving bool
 
 	casting castTab
 	prof    profilesTab
@@ -210,13 +213,42 @@ func (m *model) quit() bool {
 		m.ask("discard the unsaved profile and quit?", nil)
 		return false
 	}
-	return true
+	return m.leave()
+}
+
+// leave reports whether the interface may end now. An install cut short can
+// leave the daemon stopped, so it is waited for.
+func (m *model) leave() bool {
+	if !m.installing {
+		return true
+	}
+	m.leaving, m.confirm = true, nil
+	m.say("finishing the install, then quitting…", false)
+	return false
 }
 
 // press applies one key and reports whether to quit.
 func (m *model) press(k key) bool {
+	if m.leaving {
+		return false
+	}
 	if k.code == keyCtrlC {
-		return true
+		return m.leave()
+	}
+	// Pasted text goes into the field that has the keys and nowhere else: it
+	// answers no question and runs no command.
+	if k.code == keyPaste {
+		switch {
+		case m.confirm != nil || m.report != "":
+		case m.writing && m.tab == tabProfiles && m.prof.form != nil:
+			m.say("saving…", false)
+		case !m.typing():
+			m.say("pasting needs a text field", false)
+		default:
+			m.msg = ""
+			m.paste(k.s)
+		}
+		return false
 	}
 	if c := m.confirm; c != nil {
 		m.confirm = nil
@@ -225,7 +257,7 @@ func (m *model) press(k key) bool {
 		}
 		// A question with nothing to do is the one about quitting.
 		if c.yes == nil {
-			return true
+			return m.leave()
 		}
 		c.yes()
 		return false
@@ -301,6 +333,43 @@ func edit(v string, k key, limit int) string {
 		}
 	}
 	return v
+}
+
+// paste adds pasted text to the field being typed in. Only a note holds lines.
+func (m *model) paste(s string) {
+	one := strings.ReplaceAll(strings.Trim(s, "\n"), "\n", " ")
+	add := func(v, s string, limit int) string {
+		if n := max(limit-len(v), 0); len(s) > n {
+			for n > 0 && !utf8.RuneStart(s[n]) {
+				n--
+			}
+			m.say(fmt.Sprintf("pasted text cut to fit %d bytes", limit), true)
+			s = s[:n]
+		}
+		return v + s
+	}
+	switch m.tab {
+	case tabCast:
+		c := &m.casting
+		if p := c.current().Params[c.focus]; !p.Bool {
+			c.setValue(p, add(c.value(p), one, maxValueBytes))
+			c.follow = true
+		}
+	case tabProfiles:
+		f := m.prof.form
+		switch {
+		case f == nil:
+			m.prof.copyTo = add(m.prof.copyTo, one, 32)
+		case f.focus != fieldHouses:
+			if f.focus != fieldNote {
+				s = one
+			}
+			m.setField(f, add(f.vals[f.focus], s, fields[f.focus].limit))
+		}
+	default:
+		m.journal.search = add(m.journal.search, one, maxSearchBytes)
+		m.refilter()
+	}
 }
 
 // view renders the whole screen as h lines of at most w cells.

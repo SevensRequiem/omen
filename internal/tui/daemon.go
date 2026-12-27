@@ -26,7 +26,8 @@ func (m *model) daemonText() string {
 	case s.Up && s.Current:
 		out, verb = "page up", "reinstall"
 	case s.Up:
-		out, verb = "older build running", "upgrade"
+		// Which of the two is newer can't be told from the versions.
+		out, verb = "another build running", "reinstall"
 	case s.Installed:
 		verb = "reinstall"
 	}

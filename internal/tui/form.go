@@ -62,9 +62,27 @@ type form struct {
 	focus       int
 	err         string
 	// matches answers the place text matchFor; pick is the highlighted one.
-	matches  []places.Place
-	matchFor string
-	pick     int
+	matches   []places.Place
+	matchFor  string
+	pick      int
+	searching bool
+	// from is the place text that lat, lon and tz were supplied with.
+	from struct{ place, lat, lon string }
+}
+
+// stale reports coordinates left over from a place since typed over.
+func (f *form) stale() bool {
+	place := strings.TrimSpace(f.vals[fieldPlace])
+	return f.from.place != "" && place != "" && place != f.from.place &&
+		f.from.lat+f.from.lon != "" && f.vals[fieldLat] == f.from.lat && f.vals[fieldLon] == f.from.lon
+}
+
+func (m *model) setField(f *form, v string) {
+	before := f.vals[f.focus]
+	f.vals[f.focus] = v
+	if f.focus == fieldPlace && v != before {
+		m.search(f)
+	}
 }
 
 // splitDate takes a local date and time apart. A value with its own offset
@@ -88,6 +106,7 @@ func newForm(p history.Profile, old string) *form {
 		f.vals[i] = p.Params.Get(name)
 	}
 	f.first = f.vals
+	f.from.place, f.from.lat, f.from.lon = strings.TrimSpace(p.Place), f.vals[fieldLat], f.vals[fieldLon]
 	return f
 }
 
@@ -124,12 +143,12 @@ func (f *form) open() bool {
 
 func (m *model) search(f *form) {
 	q, find := f.vals[fieldPlace], m.env.Places
-	f.matches, f.pick = nil, 0
+	f.matches, f.pick, f.searching = nil, 0, true
 	m.latest(&m.places, false, func(context.Context) func(*model) {
 		found := find(q, maxMatches)
 		return func(m *model) {
 			if m.prof.form == f {
-				f.matches, f.matchFor = found, q
+				f.matches, f.matchFor, f.searching = found, q, false
 			}
 		}
 	})
@@ -193,8 +212,12 @@ func (m *model) pressForm(k key) {
 		case open:
 			p := f.matches[f.pick]
 			f.vals[fieldPlace], f.vals[fieldLat], f.vals[fieldLon], f.vals[fieldTZ] = p.String(), p.Lat, p.Lon, p.TZ
+			f.from.place, f.from.lat, f.from.lon = p.String(), p.Lat, p.Lon
 			f.matches = nil
 			f.focus = fieldHouses
+		case f.focus == fieldPlace && f.searching:
+			// Moving on now would skip the choice that is about to show.
+			m.say("still searching…", false)
 		case f.focus == fieldSave:
 			m.save(f)
 		case f.focus == fieldCancel:
@@ -215,11 +238,7 @@ func (m *model) pressForm(k key) {
 		if f.focus >= fieldCount {
 			return
 		}
-		before := f.vals[f.focus]
-		f.vals[f.focus] = edit(before, k, fields[f.focus].limit)
-		if f.focus == fieldPlace && f.vals[f.focus] != before {
-			m.search(f)
-		}
+		m.setField(f, edit(f.vals[f.focus], k, fields[f.focus].limit))
 	}
 }
 
@@ -237,6 +256,11 @@ func (m *model) viewForm(height int) (body []line, help string) {
 	}
 	at := 0
 	for i, field := range fields {
+		if i == fieldPlace+1 && f.stale() && !f.open() {
+			for _, l := range wrap("lat and lon are still those of "+f.from.place+": pick a city or change them", m.w-12) {
+				body = append(body, text(hot, "           "+l))
+			}
+		}
 		label := fmt.Sprintf("%-7s ", field.name)
 		if i != f.focus {
 			body = append(body, line{{accent, "   " + label}, {"", f.vals[i]}})

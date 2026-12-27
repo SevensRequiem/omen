@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #08060d;
   --bg-glow: #1a1030;
   --card: rgba(18, 13, 28, 0.72);
@@ -189,6 +190,7 @@ button:disabled {
 
 fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.4rem;
   justify-items: start;
   min-width: 0;
@@ -203,7 +205,8 @@ legend {
 }
 
 input[type="file"] {
-  max-width: 100%;
+  width: 100%;
+  min-width: 0;
 }
 
 .check {
@@ -256,13 +259,6 @@ dd {
   overflow-wrap: anywhere;
 }
 
-dialog {
-  max-width: min(28rem, calc(100vw - 2rem));
-  color: var(--fg);
-  background: var(--bg);
-  border: 3px double var(--accent);
-}
-
 dialog::backdrop {
   background: rgba(0, 0, 0, 0.65);
 }
@@ -288,6 +284,13 @@ h2,
 
 .card:hover {
   border-color: var(--accent);
+}
+
+dialog.card {
+  max-width: min(28rem, calc(100vw - 2rem));
+  color: var(--fg);
+  background: var(--bg);
+  border: 3px double var(--accent);
 }
 
 .locked .inner,
@@ -645,11 +648,13 @@ footer {
 }
 
 .badge {
-  display: inline-block;
-  width: 88px;
-  height: 31px;
-  line-height: 29px;
-  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 5.5rem;
+  min-height: 1.9375rem;
+  padding: 0 0.15rem;
+  line-height: 1.1;
   text-align: center;
   font-family: var(--label-font);
   font-size: 0.65rem;
