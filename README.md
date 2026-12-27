@@ -1,6 +1,6 @@
 # omen
 
-a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy, the moon, the planets and natal charts, draws lots, and keeps a few plain tools on the same altar. castings go to a local sqlite history. `omen serve` exposes everything as json on loopback. nothing leaves the machine.
+a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy, the moon, the planets and natal charts, draws lots, and keeps a few plain tools on the same altar. castings go to a local sqlite history. `omen serve` exposes everything as json and a web page on loopback, and `omen daemon` keeps it running. nothing leaves the machine.
 
 ## install
 
@@ -8,7 +8,9 @@ a pocket oracle for the terminal. casts tarot, i ching, runes, geomancy, the moo
 go install github.com/SevensRequiem/omen@latest
 ```
 
-Needs Go 1.26 or later (see `go.mod`).
+Needs Go 1.26 or later (see `go.mod`). The terminal interface is Linux only, `omen daemon` needs systemd, and `omen open` needs `xdg-open`.
+
+to upgrade, run the same `go install` again, then `omen daemon install` if you use the service.
 
 ## commands
 
@@ -52,11 +54,16 @@ service
 
 | command | what it does |
 |---------|--------------|
-| `omen` | with no command, on a terminal: a full-screen interface over every oracle. piped or redirected it prints the help |
-| `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
+| `omen` | with no command, on a terminal: a full-screen interface with cast, profiles and journal tabs. piped or redirected it prints the help |
+| `omen serve [--addr ADDR]` | serve the oracles, profiles and history as JSON with a web UI, in the foreground. `ADDR` is `127.0.0.1`, `localhost` or `[::1]` with a port (default `127.0.0.1:7666`), or `unix:PATH` for a socket |
+| `omen daemon install [--addr ADDR] [--force]` | run `omen serve` from boot as a systemd user service. run it again to upgrade |
+| `omen daemon status` | whether it is installed, active and lingering, its address, and the running version against this binary. takes `--json` |
+| `omen daemon restart` | restart it and wait until it answers |
+| `omen daemon uninstall [--force]` | stop and remove it. the database and token stay, and lingering is left as it was |
+| `omen open [--print] [--addr ADDR]` | open the web page in your browser, signed in. `--print` prints the address instead |
 | `omen history [ORACLE] [-n COUNT] [--search TEXT] [--before ID]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20. `--search` keeps those with `TEXT` in the reading or its parameters, in any case. `--before` keeps those older than an entry, for paging back |
-| `omen history rm ID`, `omen history clear` | remove one casting, or all of them. `clear` asks first, and needs `--yes` when not on a terminal |
-| `omen profile set NAME DATE [natal flags] [--place TEXT] [--label TEXT] [--note TEXT]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles. `--place` finds a city offline and fills in `--lat`, `--lon` and `--tz`; a region or country code narrows it, as in `"springfield, il"` or `"paris fr"`. with `--lat` and `--lon` given it is only stored |
+| `omen history rm ID`, `omen history clear` | remove one casting, or all of them (profiles stay). `clear` asks first, and needs `--yes` when not on a terminal |
+| `omen profile set NAME DATE [natal flags] [--place TEXT] [--label TEXT] [--note TEXT]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles. `--place` finds a city offline and fills in `--lat`, `--lon` and `--tz`; a region or country code narrows it, as in `"springfield, il"` or `"paris fr"`, and if several cities still match it lists them. with `--lat` and `--lon` given it is only stored |
 | `omen profile default NAME` | choose the profile `natal` and `transits` use when given no `DATE` and no `--profile`. a lone profile is the default without being chosen |
 | `omen profile list`, `omen profile show NAME` | list the profiles with their birth data, or show one in full |
 | `omen profile rename NAME NEW`, `omen profile copy NAME NEW`, `omen profile rm NAME` | rename a profile (the default stays the default), copy it, or remove it |
@@ -113,19 +120,53 @@ $ omen flip --json
 
 ## terminal interface
 
-Run `omen` alone on a terminal. The oracles are listed on the left; the right side holds the chosen oracle's parameters and its reading.
+run `omen` alone on a terminal. there are three tabs: cast, profiles and journal. `1` `2` `3` switch between them whenever no text field has the keys.
 
 | key | what it does |
 |-----|--------------|
-| `↑` `↓` or `k` `j` | choose an oracle, or move between fields while editing |
+| `w` | open the web page |
+| `i` | install or upgrade the daemon, after a y/n |
+| `q` | quit. in the profile form use `esc`; in an open journal entry `q` closes it |
+| `ctrl-c` | quit from anywhere |
+
+`w`, `i` and `q` are ordinary letters while you're typing. the status line says whether the page is up, down, or served by a different build. deletes ask y/n first.
+
+cast: the oracles are on the left, the chosen one's parameters and reading on the right.
+
+| key | what it does |
+|-----|--------------|
+| `↑` `↓` or `k` `j` | choose an oracle. while editing, the arrows move between fields |
 | `enter` | cast |
 | `tab`, `shift-tab` | step through the fields and back to the list |
 | `space` | toggle a yes/no field |
+| `←` `→` | on `profile`, step through the saved names |
 | `esc` | back to the list |
 | `pgup`, `pgdn` | scroll the reading |
-| `q` on the list, `ctrl-c` anywhere | quit |
 
-Several values for one field (`pick`'s choices) are separated with commas. Castings are journaled and `--profile` names resolved exactly as on the command line, and `--db` and `--no-history` apply. Linux only for now; `NO_COLOR` turns the colours off.
+profiles: each with its label, place and a mark on the default.
+
+| key | what it does |
+|-----|--------------|
+| `↑` `↓` or `k` `j` | choose a profile |
+| `n`, `enter` | new profile, edit the chosen one |
+| `c` | copy it under a new name |
+| `d` | delete it |
+| `*` | make it the default |
+
+in the form, `tab` and the arrows move between fields, `←` `→` pick the house system, and `esc` leaves, asking first if something changed. typing in `place` lists matching cities: arrows choose, `enter` fills in lat, lon and tz. leave the time empty if it's unknown.
+
+journal: newest first, older entries load as you reach the end.
+
+| key | what it does |
+|-----|--------------|
+| `↑` `↓` or `k` `j`, `pgup`, `pgdn` | move |
+| `enter` | open an entry. `esc` goes back |
+| `/` | search. `enter` keeps it, `esc` clears it |
+| `f` | cycle the oracle filter |
+| `d` | delete the entry |
+| `D` | delete the whole journal |
+
+several values for one field (`pick`'s choices) are separated with commas. castings are journaled and profile names resolved as on the command line, and `--db` and `--no-history` apply. with `--no-history` there are no profiles or journal. `NO_COLOR` turns the colours off.
 
 ## history
 
@@ -147,54 +188,84 @@ omen history --json -n 1
 
 ## service
 
-`omen serve` listens on `127.0.0.1:7666` unless `--addr` says otherwise. Logs are JSON on stderr, or text when stderr is a terminal.
+`omen serve` listens on this machine only. for a loopback address it takes the port on both `127.0.0.1` and `[::1]` and won't start if either is taken (a host with no IPv6 gets just the first). any other address is an error. logs are JSON on stderr, or text when stderr is a terminal.
 
-| route | what it does |
-|-------|--------------|
-| `GET /` | the web UI. no token needed to load it |
-| `GET /static/...` | the web UI's script and styles |
-| `GET /v1/` | list the oracles with their parameters. no token needed |
-| `GET /v1/cast/{oracle}?name=value` | cast. parameter names match the flags. the response is the `--json` envelope plus `text`, the terminal rendering, and `id` when the casting was recorded |
-| `GET /v1/history?oracle=NAME&limit=N` | history, newest first. `limit` defaults to 50, 1 to 100 |
-| `GET /v1/profiles` | the saved profile names, as an array. `profile=NAME` on a cast fills in the birth data, and a cast with no `date` uses the default profile |
-| `GET /healthz` | `{"status":"ok"}`. no token needed |
+### daemon
 
-Errors come back as `{"error":"..."}`. Bad input is 400, an unknown oracle or route is 404, a missing or wrong token is 401, and every method but GET is 405 (HEAD included). at most 16 requests run at once, the rest get 503.
+```
+omen daemon install
+omen open
+```
+
+`install` writes the systemd user unit `omen.service` for the binary and database you run it with, starts it, turns on lingering so it runs from boot, and waits until the new process answers with this version. if lingering can't be enabled it says so, and the daemon stops at logout. rerun it after upgrading: it keeps the installed address and database unless `--addr` or `--db` is given. `daemon`, `open` and the terminal interface's `w` and `i` follow the installed ones; other commands don't, so with a database of your own set `$OMEN_DB` too.
+
+it refuses a temporary build (`go run`), a database whose directory is your home or above it, paths systemd can't take (quotes, backslashes, colons, control characters), and a unit file it didn't write (unless `--force`). it also stops if something else is listening on the port, such as an `omen serve` in a terminal.
+
+the unit runs with `ProtectSystem=strict` and `ProtectHome=tmpfs`, with only the data directory bound writable and the binary bound read-only, plus `MemoryMax=256M` and `TasksMax=64`.
+
+while the service is stopped nothing holds the port.
+
+### web ui
+
+run `omen open`. it checks that whatever answers on the port holds your token, then opens `http://omen.localhost:7666/` with a sign-in code that works once, for a minute. the code goes to the browser through a private file, not the command line. a sandboxed browser may not be able to read that file; paste the address from `omen open --print` instead. `127.0.0.1` and `localhost` redirect to `omen.localhost`.
+
+the page has four views:
+
+- cast: every oracle with a form built from its parameters, the reading as the terminal prints it, a chart wheel for `sky`, `natal` and `transits`, and the latest castings
+- profiles: add, edit, duplicate and delete them, pick the default, search for a birthplace, cast a chart, export and import
+- journal: filter by oracle, search, reopen, cast again, delete one or all
+- daemon: state, version, address and log out
+
+a sign-in belongs to one tab. a new tab needs `omen open` again, and signing in there ends the earlier session. sessions also end after 24 hours idle, 72 hours in all, or when the service restarts. if you can't use `omen open`, the locked page takes the token pasted in; it doesn't keep it, though a password manager can.
+
+it ships inside the binary and loads nothing from the network. there are six themes, and the chosen one is kept in the browser. a socket address has no web UI to speak of, since browsers don't open Unix sockets.
+
+### access
+
+loopback tcp doesn't say who is calling, so everything personal needs either the bearer token or a browser session. on first `serve` a 32 byte random token is written, hex encoded, to a file named `token` next to the database (0600, tightened if looser; with `--db` it sits beside that path). send it as `Authorization: Bearer TOKEN`. to rotate it, delete the file and restart the service.
+
+a session is an `HttpOnly`, `Secure`, `SameSite=Strict` cookie plus a key the page holds in `sessionStorage` and sends as `X-Omen-Key`. neither works alone. the cookie counts only on `omen.localhost`, from the page itself.
+
+`--addr unix:PATH` listens on a unix socket instead: mode 0600 in a 0700 directory, no token and no sessions, removed on shutdown. file permissions are the access control. for example `curl --unix-socket PATH http://omen/v1/history`.
+
+it also refuses what another web page could send: a `Host` other than `omen.localhost`, `localhost`, `127.0.0.1` or `[::1]` at its port, an `Origin` other than its own, and a `Sec-Fetch-Site` other than `none` or `same-origin` (following a link to the page is allowed) all get 403. no CORS headers are sent.
+
+### routes
+
+`key` routes take the token or a session. on a unix socket nothing needs either.
+
+| route | needs | what it does |
+|-------|-------|--------------|
+| `GET /`, `GET /static/...` | nothing | the web UI |
+| `GET /healthz` | nothing | `{"status":"ok","version":"..."}` |
+| `GET /v1/` | nothing | the oracles with their parameters |
+| `GET /v1/cast/{oracle}?name=value` | key | cast. parameter names match the flags. the response is the `--json` envelope plus `text`, the terminal rendering, and `id` when the casting was recorded |
+| `GET /v1/history?oracle=&limit=&before=&q=` | key | history, newest first. `limit` is 1 to 100, default 50. `before` pages back from an id, `q` searches |
+| `DELETE /v1/history/{id}`, `DELETE /v1/history` | key | remove one casting, or all |
+| `GET /v1/profiles` | key | the profile names |
+| `POST /v1/profiles` | key | create a profile. 409 if the name is taken |
+| `GET`, `PUT`, `DELETE /v1/profiles/{name}` | key | read, update or remove one. `PUT` renames when the body's name differs |
+| `PUT /v1/default-profile` | key | `{"name":"..."}` |
+| `GET /v1/profile-data` | key | every profile in full, the same shape as `omen profile export` |
+| `POST /v1/profile-data` | key | `{"profiles":[...],"replace":false}`, all or none |
+| `GET /v1/places?q=` | key | up to 10 cities matching `q` |
+| `GET /v1/proof?challenge=HEX` | nothing | the server shows it holds the token, over your 32 byte challenge |
+| `POST /v1/session` | code or token in the body | sign in. only from the page's own origin |
+| `GET`, `DELETE /v1/session` | session | check it, or log out |
+
+`profile=NAME` on a cast fills in the birth data, and a cast with no `date` uses the default profile.
+
+request bodies are `application/json`, at most 64 KiB (1 MiB for an import), with no unknown fields. errors come back as `{"error":"..."}`: bad input is 400, a missing or wrong token or session is 401, an unknown oracle, route, profile or entry is 404 (a cast naming an unknown profile is 400), a taken profile name is 409, and any method but `GET`, `POST`, `PUT` and `DELETE` is 405 (`HEAD` included). query strings are capped at 8 KiB, one parameter takes at most 1000 values, and each request has a 10 second deadline. at most 16 requests run at once (the rest get 503) over at most 64 connections.
 
 ```
 curl -s -H "Authorization: Bearer $(cat ~/.local/share/omen/token)" 'http://127.0.0.1:7666/v1/cast/roll?dice=2d6%2B3'
 ```
 
-Encode `+` as `%2B` in query strings, or it arrives as a space.
+encode `+` as `%2B` in query strings, or it arrives as a space.
 
 ```
 {"id":12,"oracle":"roll","at":"2026-11-25T17:46:14.087862732Z","params":{"dice":["2d6+3"]},"result":{"notation":"2d6+3","rolls":[2,3],"modifier":3,"total":8},"text":"[2 3] +3 → 8"}
 ```
-
-### web ui
-
-Open `http://127.0.0.1:7666/` in a browser. The page lists every oracle with a form built from its parameters, shows the reading as the terminal prints it, draws a chart wheel for `sky`, `natal` and `transits`, and lists the journal. It ships inside the binary and loads nothing from the network.
-
-It asks for the token once per page load and keeps it in memory only, never in browser storage; a password manager can remember it. Saved profiles appear as buttons that open their natal chart, and the `profile` field on `natal` and `transits` offers the names; profiles are made with `omen profile set`, since the service only answers GET. The chosen theme is the one thing saved in the browser. A socket address has no web UI to speak of, since browsers don't open Unix sockets.
-
-To run it in the background as a systemd user service:
-
-```
-mkdir -p ~/.local/share/omen
-cp contrib/omen.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now omen
-```
-
-The unit runs `%h/go/bin/omen serve --db %h/.local/share/omen/history.db`, so install the binary first. It uses `ProtectSystem=strict` and `ProtectHome=tmpfs` with only the data directory bound writable and the binary bound read-only, plus `MemoryMax=256M` and `TasksMax=64`. A different db path needs `ExecStart` and `BindPaths` edited to match.
-
-### access
-
-loopback tcp doesn't say who is calling, so `/v1/cast/...` and `/v1/history` need a bearer token. on first `serve` a 32 byte random token is written, hex encoded, to a file named `token` next to the database (0600, tightened if looser; with `--db` it sits beside that path). the startup log names the file. send it as `Authorization: Bearer TOKEN`. a wrong or missing token is 401. delete the file to rotate it.
-
-`--addr unix:PATH` listens on a unix socket instead: mode 0600 in a 0700 directory, no token, removed on shutdown. file permissions are the access control. for example `curl --unix-socket PATH http://omen/v1/history`.
-
-it also refuses what a browser page could send: a `Host` other than `localhost`, `127.0.0.1`, `::1` or the `--addr` host, any `Origin` header, and any `Sec-Fetch-Site` other than `none` or `same-origin` all get 403. no CORS headers are sent. query strings are capped at 8 KiB, one parameter takes at most 1000 values, and each request has a 10 second deadline. binding a non-loopback address logs a warning and starts anyway: the token is the only protection there, and it travels in clear text.
 
 ## shell completions
 
