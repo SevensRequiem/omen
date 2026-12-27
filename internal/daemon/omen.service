@@ -1,12 +1,9 @@
-# systemctl --user daemon-reload && systemctl --user enable --now omen
-# The data directory must exist before the first start: mkdir -p ~/.local/share/omen
-# (running any recorded oracle, e.g. `omen flip`, also creates it).
-# Clients read the bearer token from ~/.local/share/omen/token.
+# installed by omen: `omen daemon install` rewrites this file
 [Unit]
 Description=omen oracle service (loopback JSON API and web UI)
 
 [Service]
-ExecStart=%h/go/bin/omen serve --db %h/.local/share/omen/history.db
+ExecStart=@EXEC@
 Restart=on-failure
 RestartSec=2
 
@@ -14,8 +11,8 @@ UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
-BindPaths=%h/.local/share/omen
-BindReadOnlyPaths=%h/go/bin/omen
+BindPaths=@DATA@
+BindReadOnlyPaths=@BIN@
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
