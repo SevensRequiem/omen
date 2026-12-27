@@ -257,6 +257,10 @@ var profileExportCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// A revision names what this database holds, which is no use in a file.
+		for i := range profiles {
+			profiles[i].Rev = ""
+		}
 		return printJSON(cmd, profiles)
 	}),
 }

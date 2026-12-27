@@ -163,7 +163,9 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		Code  string `json:"code"`
 		Token string `json:"token"`
 	}
-	if !decode(w, r, maxBody, &in) {
+	// Asked again after the body: its sender chooses when that ends, and could
+	// have opened the request before the daemon began to stop.
+	if !decode(w, r, maxBody, &in) || a.refused(w) {
 		return
 	}
 	if (in.Code == "") == (in.Token == "") {

@@ -96,13 +96,13 @@ var daemonUninstallCmd = &cobra.Command{
 const addrUsage = "loopback host:port of the service (default the installed one's, else " + daemon.DefaultAddr + ")"
 
 // daemonTarget is the database and address a command means: the flags, then
-// what the installed service uses, then the defaults.
+// $OMEN_DB, then what the installed service uses, then the defaults.
 func daemonTarget(cmd *cobra.Command) (db, addr string, err error) {
 	db, addr, ok := daemon.Configured()
 	if !ok {
 		addr = daemon.DefaultAddr
 	}
-	if given, _ := cmd.Flags().GetString("db"); given != "" || !ok {
+	if given, _ := cmd.Flags().GetString("db"); given != "" || os.Getenv("OMEN_DB") != "" || !ok {
 		if db, err = dbPath(cmd); err != nil {
 			return "", "", err
 		}

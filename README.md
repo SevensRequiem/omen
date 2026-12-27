@@ -153,7 +153,7 @@ profiles: each with its label, place and a mark on the default.
 | `d` | delete it |
 | `*` | make it the default |
 
-in the form, `tab` and the arrows move between fields, `←` `→` pick the house system, and `esc` leaves, asking first if something changed. typing in `place` lists matching cities: arrows choose, `enter` fills in lat, lon and tz. leave the time empty if it's unknown.
+in the form, `tab` and the arrows move between fields, `←` `→` pick the house system, and `esc` leaves, asking first if something changed. typing in `place` lists matching cities: arrows choose, `enter` fills in lat, lon and tz. leave the time empty if it's unknown. if the profile was changed somewhere else while the form was open, saving asks before it writes over that copy.
 
 journal: newest first, older entries load as you reach the end.
 
@@ -197,7 +197,7 @@ omen daemon install
 omen open
 ```
 
-`install` writes the systemd user unit `omen.service` for the binary and database you run it with, starts it, turns on lingering so it runs from boot, and waits until the new process answers with this version. if lingering can't be enabled it says so, and the daemon stops at logout. rerun it after upgrading: it keeps the installed address and database unless `--addr` or `--db` is given. `daemon`, `open` and the terminal interface's `w` and `i` follow the installed ones; other commands don't, so with a database of your own set `$OMEN_DB` too.
+`install` writes the systemd user unit `omen.service` for the binary and database you run it with, starts it, turns on lingering so it runs from boot, and waits until the new process answers with this version. if lingering can't be enabled it says so, and the daemon stops at logout. rerun it after upgrading: it keeps the installed address and database unless `--addr`, `--db` or `$OMEN_DB` says otherwise. `daemon`, `open` and the terminal interface's `w` and `i` take the flag first, then `$OMEN_DB`, then the installed database, then the default; other commands don't look at the service, so with a database of your own set `$OMEN_DB`.
 
 it refuses a temporary build (`go run`), a database whose directory is your home or above it, paths systemd can't take (quotes, backslashes, colons, control characters), and a unit file it didn't write (unless `--force`). it also stops if something else is listening on the port, such as an `omen serve` in a terminal.
 
@@ -212,7 +212,7 @@ run `omen open`. it checks that whatever answers on the port holds your token, t
 the page has four views:
 
 - cast: every oracle with a form built from its parameters, the reading as the terminal prints it, a chart wheel for `sky`, `natal` and `transits`, and the latest castings
-- profiles: add, edit, duplicate and delete them, pick the default, search for a birthplace, cast a chart, export and import
+- profiles: add, edit, duplicate and delete them, pick the default, search for a birthplace, cast a chart, export and import. saving over a profile that changed elsewhere takes a second, explicit yes
 - journal: filter by oracle, search, reopen, cast again, delete one or all
 - daemon: state, version, address and log out
 
@@ -244,9 +244,9 @@ it also refuses what another web page could send: a `Host` other than `omen.loca
 | `DELETE /v1/history/{id}`, `DELETE /v1/history` | key | remove one casting, or all |
 | `GET /v1/profiles` | key | the profile names |
 | `POST /v1/profiles` | key | create a profile. 409 if the name is taken |
-| `GET`, `PUT`, `DELETE /v1/profiles/{name}` | key | read, update or remove one. `PUT` renames when the body's name differs |
+| `GET`, `PUT`, `DELETE /v1/profiles/{name}` | key | read, update or remove one. `PUT` renames when the body's name differs. it must send back the `rev` that was read: 400 without one, 409 if the stored copy has changed |
 | `PUT /v1/default-profile` | key | `{"name":"..."}` |
-| `GET /v1/profile-data` | key | every profile in full, the same shape as `omen profile export` |
+| `GET /v1/profile-data` | key | every profile in full: the shape of `omen profile export`, plus `rev`, which import ignores |
 | `POST /v1/profile-data` | key | `{"profiles":[...],"replace":false}`, all or none |
 | `GET /v1/places?q=` | key | up to 10 cities matching `q` |
 | `GET /v1/proof?challenge=HEX` | nothing | the server shows it holds the token, over your 32 byte challenge |

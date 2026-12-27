@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/SevensRequiem/omen/internal/history"
@@ -49,6 +50,9 @@ type api struct {
 	host     string // the page's host and port; empty on a Unix socket, which needs no login
 	port     string
 	sessions *sessions
+	// closing is set before the listeners close. From then on the port can be
+	// someone else's, who must get nothing from this process to relay.
+	closing atomic.Bool
 }
 
 type route struct {
@@ -62,6 +66,11 @@ type route struct {
 // store disables history and profiles: the routes answer 404 and casts are not
 // recorded.
 func New(store *history.Store, logger *slog.Logger, addr, token, version string) http.Handler {
+	_, h := build(store, logger, addr, token, version)
+	return h
+}
+
+func build(store *history.Store, logger *slog.Logger, addr, token, version string) (*api, http.Handler) {
 	a := &api{store: store, log: logger, token: token, version: version, sessions: newSessions()}
 	var hosts map[string]bool
 	if addr != "" {
@@ -69,7 +78,28 @@ func New(store *history.Store, logger *slog.Logger, addr, token, version string)
 		a.host = net.JoinHostPort("omen.localhost", a.port)
 		hosts = allowedHosts(a.port)
 	}
-	return a.handler(hosts)
+	return a, a.handler(hosts)
+}
+
+// refused answers for a daemon that is stopping.
+func (a *api) refused(w http.ResponseWriter) bool {
+	if !a.closing.Load() {
+		return false
+	}
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writeErr(w, http.StatusServiceUnavailable, "shutting down")
+	return true
+}
+
+// open lets through only the requests that arrive before the daemon stops; those
+// already running are drained.
+func (a *api) open(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !a.refused(w) {
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 // handler puts the checks in front of the routes. The order matters: the
@@ -90,7 +120,7 @@ func (a *api) handler(hosts map[string]bool) http.Handler {
 		})
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeErr(w, http.StatusNotFound, "not found") })
-	return a.logged(mux, inFlight(secure(hosts, limits(deadline(mux)))))
+	return a.logged(mux, a.open(inFlight(secure(hosts, limits(deadline(mux))))))
 }
 
 func (a *api) routes() []route {
@@ -452,6 +482,7 @@ func (a *api) clearHistory(w http.ResponseWriter, r *http.Request) {
 // or unix:PATH for a socket. token is required for TCP and ignored for a socket.
 func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.Logger, token, version string) error {
 	var lns []net.Listener
+	var a *api
 	var handler http.Handler
 	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
 		ln, err := listenUnix(path)
@@ -459,7 +490,7 @@ func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.
 			return err
 		}
 		lns = []net.Listener{ln}
-		handler = New(store, logger, "", "", version)
+		a, handler = build(store, logger, "", "", version)
 	} else {
 		if token == "" {
 			return errors.New("serve: a TCP listener needs a token")
@@ -469,7 +500,7 @@ func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.
 		if lns, port, err = listenLoopback(addr); err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
-		handler = New(store, logger, net.JoinHostPort("127.0.0.1", port), token, version)
+		a, handler = build(store, logger, net.JoinHostPort("127.0.0.1", port), token, version)
 	}
 	srv := &http.Server{
 		Handler:           handler,
@@ -493,6 +524,7 @@ func Serve(ctx context.Context, addr string, store *history.Store, logger *slog.
 		return err
 	case <-ctx.Done():
 	}
+	a.closing.Store(true)
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shut); err != nil {

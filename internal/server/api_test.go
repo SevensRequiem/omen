@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,13 @@ import (
 
 func profileJSON(name string) string {
 	return `{"name":"` + name + `","label":"Ada L","place":"London, GB","note":"tall","params":{"date":["1915-12-10"]}}`
+}
+
+// withRev is body as an update of the profile at target has to send it.
+func withRev(h http.Handler, target, body string) string {
+	var p history.Profile
+	_ = json.Unmarshal(send(h, "GET", target, "", bearer).Body.Bytes(), &p) // none stored leaves it empty
+	return strings.Replace(body, "{", `{"rev":"`+cmp.Or(p.Rev, "none")+`",`, 1)
 }
 
 // Every route is tried without a login, so one added without saying who may
@@ -136,6 +144,9 @@ func TestBodies(t *testing.T) {
 		{"charset", "PUT", "/v1/profiles/ada", ada, with(bearer, "Content-Type", "application/json; charset=utf-8"), 200},
 	}
 	for _, c := range cases {
+		if c.name == "charset" {
+			c.body = withRev(h, c.target, c.body)
+		}
 		w := send(h, c.method, c.target, c.body, c.hdr)
 		if w.Code != c.status {
 			t.Errorf("%s: status %d, want %d (%.200s)", c.name, w.Code, c.status, w.Body)
@@ -143,6 +154,32 @@ func TestBodies(t *testing.T) {
 		if strings.Contains(w.Body.String(), "json:") || strings.Contains(w.Body.String(), "Go ") {
 			t.Errorf("%s: the decoder's error got out: %s", c.name, w.Body)
 		}
+	}
+}
+
+func TestProfileUpdateNeedsTheStoredRev(t *testing.T) {
+	store := openStore(t)
+	h := newHandler(store)
+	send(h, "POST", "/v1/profiles", profileJSON("ada"), bearer)
+	old := withRev(h, "/v1/profiles/ada", profileJSON("ada"))
+	if w := send(h, "PUT", "/v1/profiles/ada", strings.Replace(old, "tall", "born at noon", 1), bearer); w.Code != 200 {
+		t.Fatalf("a fresh update: %d %s", w.Code, w.Body)
+	}
+	for _, c := range []struct {
+		body   string
+		status int
+		want   string
+	}{
+		{profileJSON("ada"), 400, "rev is missing"},
+		{old, 409, "changed somewhere else"},
+		{strings.Replace(old, `"name":"ada"`, `"name":"eve"`, 1), 409, "changed somewhere else"},
+	} {
+		if w := send(h, "PUT", "/v1/profiles/ada", c.body, bearer); w.Code != c.status || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s: %d %s", c.body, w.Code, w.Body)
+		}
+	}
+	if p, err := store.Profile(context.Background(), "ada"); err != nil || p.Note != "born at noon" {
+		t.Errorf("a refused update changed %+v, %v", p, err)
 	}
 }
 
@@ -179,6 +216,9 @@ func TestProfileRoutes(t *testing.T) {
 		{"names after", "GET", "/v1/profiles", "", 200, `["eve","new"]`},
 	}
 	for _, s := range steps {
+		if s.method == "PUT" && strings.HasPrefix(s.target, "/v1/profiles/") {
+			s.body = withRev(h, s.target, s.body)
+		}
 		w := send(h, s.method, s.target, s.body, bearer)
 		if w.Code != s.status || !strings.Contains(w.Body.String(), s.want) || s.status == 204 && w.Body.Len() != 0 {
 			t.Errorf("%s: status %d, want %d, body %s", s.name, w.Code, s.status, w.Body)
@@ -327,6 +367,9 @@ func TestLogHoldsNothingPrivate(t *testing.T) {
 			{"DELETE", "/v1/history", ""},
 			{"DELETE", "/v1/profiles/lovelace", ""},
 		} {
+			if r[0] == "PUT" && r[1] == "/v1/profiles/ada" {
+				r[2] = withRev(h, r[1], r[2])
+			}
 			for _, hdr := range []map[string]string{page, bearer, nil, with(page, "Host", "lovelace.example"), with(page, "Origin", "http://lovelace.example")} {
 				send(h, r[0], r[1], r[2], hdr)
 			}

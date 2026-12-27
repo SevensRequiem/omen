@@ -38,6 +38,12 @@ func checkV0(t *testing.T, s *Store) {
 		{Name: "me", Params: url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}, "lat": {"41.88"}, "lon": {"-87.63"}}},
 		{Name: "mum", Params: url.Values{"date": {"1960-03-03"}}, Default: true},
 	}
+	for i := range profiles {
+		if profiles[i].Rev == "" {
+			t.Errorf("%s has no rev", profiles[i].Name)
+		}
+		profiles[i].Rev = ""
+	}
 	if err != nil || !reflect.DeepEqual(profiles, want) {
 		t.Errorf("profiles = %+v, %v", profiles, err)
 	}
@@ -417,6 +423,37 @@ func TestRenameCopyDelete(t *testing.T) {
 	}
 	if _, err := s.Profile(ctx, "me"); !errors.Is(err, ErrNoProfile) {
 		t.Errorf("the old name: %v", err)
+	}
+	opened, err := s.Profile(ctx, "self")
+	if err != nil || opened.Rev == "" {
+		t.Fatalf("no rev: %+v, %v", opened, err)
+	}
+	if err := s.SetDefaultProfile(ctx, "mum"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Profile(ctx, "self"); err != nil || p.Rev != opened.Rev {
+		t.Errorf("the default is not part of the rev: %+v, %v", p, err)
+	}
+	opened.Note = "mine"
+	if err := s.UpdateProfile(ctx, "self", opened); err != nil {
+		t.Fatalf("with the current rev: %v", err)
+	}
+	opened.Note = "stale"
+	if err := s.UpdateProfile(ctx, "self", opened); !errors.Is(err, ErrProfileChanged) {
+		t.Errorf("with an old rev: %v", err)
+	}
+	if p, err := s.Profile(ctx, "self"); err != nil || p.Note != "mine" || p.Rev == opened.Rev {
+		t.Errorf("a refused update left %+v, %v", p, err)
+	}
+	// Every other write ignores it.
+	if err := s.SetProfile(ctx, opened); err != nil {
+		t.Errorf("set with an old rev: %v", err)
+	}
+	if err := s.ImportProfiles(ctx, []Profile{opened}, true); err != nil {
+		t.Errorf("import with an old rev: %v", err)
+	}
+	if err := s.SetDefaultProfile(ctx, "self"); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.CopyProfile(ctx, "self", "twin"); err != nil {
 		t.Fatal(err)

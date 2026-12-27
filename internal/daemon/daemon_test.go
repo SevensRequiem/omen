@@ -385,6 +385,12 @@ func TestOpenPage(t *testing.T) {
 	if _, err := PageURL(t.Context(), db, f.addr); err == nil || !strings.Contains(err.Error(), "omen daemon install") {
 		t.Fatal("no daemon:", err)
 	}
+	// A daemon too busy to answer is not one to install over.
+	f.serve(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	if _, err := PageURL(t.Context(), db, f.addr); err == nil || !strings.Contains(err.Error(), "busy") || strings.Contains(err.Error(), "daemon install") {
+		t.Error("a dropped connection:", err)
+	}
+	f.stop()
 	// Whoever holds the port without the token learns nothing and opens nothing.
 	for name, stranger := range map[string]http.HandlerFunc{
 		"no proof":    func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },

@@ -26,6 +26,7 @@ func TestOpenPrint(t *testing.T) {
 	h = server.New(nil, slog.New(slog.DiscardHandler), addr, token, "dev")
 
 	// The installed service's settings stand in for flags that aren't given.
+	t.Setenv("OMEN_DB", "")
 	config := filepath.Join(dir, "config")
 	t.Setenv("XDG_CONFIG_HOME", config)
 	unit, err := os.ReadFile("../internal/daemon/omen.service")
@@ -51,5 +52,13 @@ func TestOpenPrint(t *testing.T) {
 		if out, _, err := run(t, "open", "--print", flag, value); err == nil {
 			t.Errorf("%s did not win over the unit: %q", flag, out)
 		}
+	}
+	// $OMEN_DB comes before the unit and after the flag.
+	t.Setenv("OMEN_DB", filepath.Join(dir, "other", "h.db"))
+	if out, _, err := run(t, "open", "--print"); err == nil {
+		t.Errorf("$OMEN_DB did not win over the unit: %q", out)
+	}
+	if out, _, err := run(t, "open", "--print", "--db", db); err != nil {
+		t.Errorf("--db did not win over $OMEN_DB: %v %q", err, out)
 	}
 }

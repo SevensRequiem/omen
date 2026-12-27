@@ -15,7 +15,7 @@ func (a *api) storeErr(w http.ResponseWriter, r *http.Request, op string, err er
 	switch {
 	case errors.Is(err, history.ErrInvalid), errors.Is(err, history.ErrTooManyProfiles):
 		writeErr(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, history.ErrProfileExists):
+	case errors.Is(err, history.ErrProfileExists), errors.Is(err, history.ErrProfileChanged):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, history.ErrNoProfile):
 		writeErr(w, http.StatusNotFound, "no such profile")
@@ -67,6 +67,11 @@ func (a *api) createProfile(w http.ResponseWriter, r *http.Request) {
 func (a *api) updateProfile(w http.ResponseWriter, r *http.Request) {
 	var p history.Profile
 	if !decode(w, r, maxBody, &p) {
+		return
+	}
+	// Without one a stale copy would quietly undo whatever was saved meanwhile.
+	if p.Rev == "" {
+		writeErr(w, http.StatusBadRequest, "rev is missing: read the profile and send its rev back")
 		return
 	}
 	if err := a.store.UpdateProfile(r.Context(), r.PathValue("name"), p); err != nil {

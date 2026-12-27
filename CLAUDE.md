@@ -37,7 +37,6 @@ Only through `internal/rng` or `crypto/rand`. Never `math/rand`, and never time-
 
 ```
 go build -o omen .        # gitignored
-go test ./...
 ```
 
 Astronomy is beside the oracles: `moon_ephemeris.go` (Sun, Moon), `planets.go`, `chart.go` (placements, aspects, houses, birth parameters shared by `natal` and `transits`).
@@ -80,11 +79,11 @@ Keep the checks in front of the routes: logs carry the route pattern, never the 
 
 ## daemon
 
-`install` is also the upgrade path: it succeeds only when a new process answers with this version. `Configured()` reads db and address back from omen's own unit; `daemon`, `open` and the TUI use it when no flag is given. A unit without the marker line isn't touched without `--force`. External programs go through the `run` variable, which tests replace; tests never touch the real systemd.
+`install` is also the upgrade path: it succeeds only when a new process answers with this version. `Configured()` reads db and address back from omen's own unit; `daemon`, `open` and the TUI take the database from the flag, `$OMEN_DB`, the unit, then the default. A unit without the marker line isn't touched without `--force`. External programs go through the `run` variable, which tests replace; tests never touch the real systemd.
 
 ## profiles
 
-A profile is a named `url.Values` of natal parameters plus label, place and note in the `profiles` table (at most 100). `Profile.Validate` is the only check and every write runs it. An oracle opts in by declaring a `profile` param. The CLI, TUI and server call `Store.ApplyProfile` before `Run`, which swaps the name for the saved values without overriding anything given. With no name and no positional value (the birth date) it uses the default profile: the one set by `omen profile default`, else the only one saved. A typed date never picks up the default. `Cast` never looks profiles up; one reaching it means there was no store, and it says so. `GET /v1/profiles` returns names only. Birth data is personal: keep it out of logs and out of the journal.
+A profile is a named `url.Values` of natal parameters plus label, place and note in the `profiles` table (at most 100). `Profile.Validate` is the only check and every write runs it. An oracle opts in by declaring a `profile` param. The CLI, TUI and server call `Store.ApplyProfile` before `Run`, which swaps the name for the saved values without overriding anything given. With no name and no positional value (the birth date) it uses the default profile: the one set by `omen profile default`, else the only one saved. A typed date never picks up the default. `Cast` never looks profiles up; one reaching it means there was no store, and it says so. `GET /v1/profiles` returns names only. `PUT` must send back the `Rev` it read; export files drop it. Birth data is personal: keep it out of logs and out of the journal.
 
 ## web ui
 

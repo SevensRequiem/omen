@@ -337,7 +337,8 @@ func edit(v string, k key, limit int) string {
 
 // paste adds pasted text to the field being typed in. Only a note holds lines.
 func (m *model) paste(s string) {
-	one := strings.ReplaceAll(strings.Trim(s, "\n"), "\n", " ")
+	lines := strings.Trim(s, "\n")
+	one := strings.ReplaceAll(lines, "\n", " ")
 	add := func(v, s string, limit int) string {
 		if n := max(limit-len(v), 0); len(s) > n {
 			for n > 0 && !utf8.RuneStart(s[n]) {
@@ -351,8 +352,14 @@ func (m *model) paste(s string) {
 	switch m.tab {
 	case tabCast:
 		c := &m.casting
-		if p := c.current().Params[c.focus]; !p.Bool {
-			c.setValue(p, add(c.value(p), one, maxValueBytes))
+		o := c.current()
+		if p := o.Params[c.focus]; !p.Bool {
+			v := one
+			// A pasted list is one value per line, as the page reads it.
+			if o.Variadic && p.Name == o.Positional {
+				v = strings.ReplaceAll(lines, "\n", ", ")
+			}
+			c.setValue(p, add(c.value(p), v, maxValueBytes))
 			c.follow = true
 		}
 	case tabProfiles:

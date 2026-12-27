@@ -435,6 +435,21 @@
   let roll = 0;
   let lookup = 0;
   let hunting = 0;
+  let theirs = null;
+  let from = { place: '', lat: '', lon: '' };
+  let warned = '';
+
+  const coords = () => ({
+    place: $('p-place').value.trim(),
+    lat: $('p-lat').value.trim(),
+    lon: $('p-lon').value.trim(),
+  });
+
+  const conflict = (fresh) => {
+    theirs = fresh;
+    $('p-changed').hidden = !fresh;
+    if (fresh) $('formmsg').textContent = 'the stored copy changed since you opened this. load it, or save over it on purpose.';
+  };
 
   const forgetPlaces = () => {
     lookup++;
@@ -460,12 +475,15 @@
     $('person').reset();
     forgetPlaces();
     for (const id of ['formmsg', 'placemsg']) $(id).textContent = '';
+    conflict(null);
+    warned = '';
     $('personhead').textContent = p ? p.name : 'a new soul';
     $('deeds').hidden = !p;
     const params = p ? p.params : {};
     $('p-name').value = p ? p.name : '';
     for (const k of ['label', 'place', 'note']) $('p-' + k).value = p ? p[k] : '';
     for (const k of ['lat', 'lon', 'tz', 'houses']) $('p-' + k).value = first(params, k);
+    from = coords();
 
     const date = first(params, 'date');
     const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d{1,2}):(\d\d))?/.exec(date);
@@ -487,16 +505,20 @@
   const settle = () => {
     if (!editing) return;
     const fresh = profiles.find((p) => p.name === editing.name) || null;
-    if (fresh && stored(fresh) === stored(editing)) return;
+    if (fresh && stored(fresh) === stored(editing)) {
+      if (!theirs) return;
+      conflict(null);
+      $('formmsg').textContent = '';
+      return;
+    }
     if (!dirty) {
       const msg = $('formmsg').textContent;
       edit(fresh);
       $('formmsg').textContent = msg;
       return;
     }
-    $('formmsg').textContent = fresh ?
-      'the stored copy changed since you opened this. saving will write over it.' :
-      'this one was struck from the book elsewhere. duplicate it to write it again.';
+    conflict(fresh);
+    if (!fresh) $('formmsg').textContent = 'this one was struck from the book elsewhere. duplicate it to write it again.';
   };
 
   const loadProfiles = async () => {
@@ -585,7 +607,15 @@
       return;
     }
     const p = written();
-    const was = editing;
+    const now = coords();
+    if (from.place && now.place && now.place !== from.place && now.place !== warned &&
+      now.lat + now.lon && now.lat === from.lat && now.lon === from.lon) {
+      warned = now.place;
+      $('formmsg').textContent = 'lat and lon are still those of ' + from.place + ': pick a city, change them, or save again to keep them.';
+      return;
+    }
+    const was = ev.submitter === $('p-over') && theirs ? theirs : editing;
+    if (was) p.rev = was.rev;
     const mine = sheet;
     const typed = strokes;
     save.disabled = true;
@@ -595,6 +625,7 @@
         await loadProfiles();
         return;
       }
+      conflict(null);
       if (typed === strokes) {
         edit(saved);
       } else {
@@ -606,8 +637,10 @@
       await loadProfiles();
       if (shown === sheet) $('formmsg').textContent = 'written down.';
     } catch (err) {
-      if (mine === sheet) $('formmsg').textContent = err.message;
-      else $('folkmsg').textContent = p.name + ' was not saved: ' + err.message;
+      const fresh = was && await api(profilePath(was.name)).catch(() => null);
+      if (mine !== sheet) $('folkmsg').textContent = p.name + ' was not saved: ' + err.message;
+      else if (fresh && fresh.rev !== was.rev) conflict(fresh);
+      else $('formmsg').textContent = err.message;
     } finally {
       save.disabled = false;
     }
@@ -623,11 +656,17 @@
     editing = null;
     dirty = true;
     sheet++;
+    conflict(null);
     $('p-name').value = name;
     $('personhead').textContent = 'a new soul';
     $('deeds').hidden = true;
     $('formmsg').textContent = 'a copy. save it to keep it.';
     markProfile();
+    $('p-name').focus();
+  });
+  $('p-load').addEventListener('click', () => {
+    edit(theirs);
+    loadProfiles();
     $('p-name').focus();
   });
   $('p-natal').addEventListener('click', () => castFor('natal', editing.name));
@@ -663,6 +702,8 @@
     $('p-lat').value = p.lat;
     $('p-lon').value = p.lon;
     $('p-tz').value = p.tz;
+    from = coords();
+    warned = '';
     $('placemsg').textContent = p.label + ': ' + p.lat + ', ' + p.lon + ', ' + p.tz;
     dirty = true;
     strokes++;
@@ -727,7 +768,8 @@
     try {
       const data = await api('/v1/profile-data');
       URL.revokeObjectURL(exported);
-      exported = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' }));
+      const file = data.map(({ rev, ...p }) => p);
+      exported = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }));
       const a = el('a');
       a.href = exported;
       a.download = 'omen-profiles.json';
@@ -859,6 +901,10 @@
     }
     $('key').value = '';
     unlock();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !document.body.classList.contains('locked') && viewName() === 'profiles') loadProfiles();
   });
 
   addEventListener('hashchange', () => {

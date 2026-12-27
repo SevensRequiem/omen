@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -584,6 +585,46 @@ func TestModel_OneWriteAtATime(t *testing.T) {
 	settle(m)
 	if len(s.writes) != 1 || m.writing {
 		t.Errorf("writes = %v", s.writes)
+	}
+}
+
+func TestModel_AStaleSaveAsks(t *testing.T) {
+	for answer, want := range map[string][]string{"y": {"mine"}, "n": nil} {
+		env := fakeStore().env()
+		var saved []string
+		env.UpdateProfile = func(_ context.Context, _ string, p history.Profile) error {
+			if p.Rev != "" {
+				return history.ErrProfileChanged
+			}
+			saved = append(saved, p.Label)
+			return nil
+		}
+		m := newModel(env, false)
+		settle(m)
+		m.tab, m.prof.form = tabProfiles, newForm(history.Profile{Name: "me", Rev: "old"}, "me")
+		m.prof.form.vals[fieldLabel] = "mine"
+		m.save(m.prof.form)
+		settle(m)
+		if m.confirm == nil || len(saved) != 0 || !strings.Contains(m.screen(), "save over") {
+			t.Fatalf("no question:\n%s", m.screen())
+		}
+		m.feed(answer)
+		if !slices.Equal(saved, want) {
+			t.Errorf("%s: saved %q", answer, saved)
+		}
+		if kept := m.prof.form != nil && m.prof.form.vals[fieldLabel] == "mine"; kept != (answer == "n") {
+			t.Errorf("%s: form kept %v", answer, kept)
+		}
+	}
+}
+
+func TestModel_PastedLinesAreSeparateOptions(t *testing.T) {
+	m := testModel(fakeStore())
+	m.pick(t, "pick")
+	m.feed("\t")
+	m.press(key{code: keyPaste, s: "tea\ncoffee\nwater\n"})
+	if got := m.casting.query()[m.casting.current().Positional]; !slices.Equal(got, []string{"tea", "coffee", "water"}) {
+		t.Errorf("options %q", got)
 	}
 }
 

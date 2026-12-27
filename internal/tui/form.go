@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -114,7 +115,7 @@ func (f *form) dirty() bool { return f.vals != f.first }
 
 func (f *form) profile() history.Profile {
 	val := func(i int) string { return strings.TrimSpace(f.vals[i]) }
-	p := history.Profile{Name: val(fieldName), Label: val(fieldLabel), Place: val(fieldPlace), Note: f.vals[fieldNote], Params: maps.Clone(f.saved.Params)}
+	p := history.Profile{Name: val(fieldName), Label: val(fieldLabel), Place: val(fieldPlace), Note: f.vals[fieldNote], Params: maps.Clone(f.saved.Params), Rev: f.saved.Rev}
 	if p.Params == nil {
 		p.Params = map[string][]string{}
 	}
@@ -154,8 +155,10 @@ func (m *model) search(f *form) {
 	})
 }
 
-func (m *model) save(f *form) {
-	p, old := f.profile(), f.old
+func (m *model) save(f *form) { m.put(f, f.profile()) }
+
+func (m *model) put(f *form, p history.Profile) {
+	old := f.old
 	create, update := m.env.CreateProfile, m.env.UpdateProfile
 	f.err = ""
 	m.write(func(ctx context.Context) error {
@@ -164,6 +167,16 @@ func (m *model) save(f *form) {
 		}
 		return update(ctx, old, p)
 	}, func(m *model, err error) {
+		if errors.Is(err, history.ErrProfileChanged) {
+			// Read again, so that leaving the form opens the stored copy.
+			m.loadProfiles()
+			f.err = err.Error() + "; to see that copy instead, leave with esc and open it again"
+			m.ask("save over the stored copy?", func() {
+				p.Rev = ""
+				m.put(f, p)
+			})
+			return
+		}
 		if err != nil {
 			f.err = err.Error()
 			return

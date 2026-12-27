@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -303,6 +305,94 @@ func TestServeStopsOnCancel(t *testing.T) {
 	cancel()
 	if err := Serve(ctx, "127.0.0.1:0", nil, slog.New(slog.DiscardHandler), testToken, "dev"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClosingAnswersNothing(t *testing.T) {
+	a, h := build(nil, slog.New(slog.DiscardHandler), addr, testToken, "v9.9.9")
+	a.closing.Store(true)
+	for _, target := range []string{"/v1/proof?challenge=" + strings.Repeat("00", 32), "/healthz", "/v1/cast/flip"} {
+		if w := get(h, target, nil); w.Code != 503 || w.Header().Get("Connection") != "close" || !strings.Contains(w.Body.String(), "shutting down") {
+			t.Errorf("%s: %d %s", target, w.Code, w.Body)
+		}
+	}
+}
+
+// A request whose connection was open before the daemon began to stop, but which
+// arrives after, gets nothing: by then the port can be someone else's.
+func TestServeRefusesRequestsWhileStopping(t *testing.T) {
+	const proof = "GET /v1/proof?challenge=%s HTTP/1.1\r\nHost: %s\r\n\r\n"
+	for name, c := range map[string]struct {
+		before, after func(host, port string) string
+	}{
+		"a proof": {
+			func(string, string) string { return "" },
+			func(host, _ string) string { return fmt.Sprintf(proof, strings.Repeat("00", 32), host) },
+		},
+		"a login half sent": {
+			func(_, port string) string {
+				body := `{"token":"` + testToken + `"}`
+				return fmt.Sprintf("POST /v1/session HTTP/1.1\r\nHost: omen.localhost:%s\r\nOrigin: http://omen.localhost:%s\r\n"+
+					"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n", port, port, len(body))
+			},
+			func(string, string) string { return `{"token":"` + testToken + `"}` },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probe, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := probe.Addr().String()
+			_, port, _ := net.SplitHostPort(host)
+			_ = probe.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- Serve(ctx, host, nil, slog.New(slog.DiscardHandler), testToken, "dev") }()
+			var conn net.Conn
+			for range 200 {
+				if conn, err = net.Dial("tcp4", host); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, c.before(host, port)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond) // until the server has read what was sent
+			cancel()
+			for range 200 { // the listeners close once the daemon is stopping
+				probe, err := net.Dial("tcp4", host)
+				if err != nil {
+					break
+				}
+				_ = probe.Close()
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := io.WriteString(conn, c.after(host, port)); err != nil {
+				t.Fatal(err)
+			}
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			switch {
+			// net/http may drop a request it had not yet read, which answers nothing.
+			case errors.Is(err, io.ErrUnexpectedEOF) && c.before(host, port) == "":
+			case err != nil:
+				t.Fatal(err)
+			default:
+				defer res.Body.Close()
+				if res.StatusCode != http.StatusServiceUnavailable || !res.Close || len(res.Cookies()) != 0 {
+					t.Errorf("status %d, close %v, cookies %v", res.StatusCode, res.Close, res.Cookies())
+				}
+			}
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 

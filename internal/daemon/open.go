@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/SevensRequiem/omen/internal/server"
 )
@@ -68,8 +69,13 @@ func checkProof(ctx context.Context, token, addr, port string) error {
 		return fmt.Errorf("sign in: %w", err)
 	}
 	res, err := client.Do(req)
-	if err != nil {
+	// Only a refused connection means nothing is there. Installing over a busy
+	// daemon would stop it, ending every session and freeing its port.
+	if errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("no daemon answering at %s: %s (%w)", addr, installHint, err)
+	}
+	if err != nil {
+		return fmt.Errorf("something listens at %s but did not answer: it may be busy, so try again or check `omen daemon status` (%w)", addr, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	switch res.StatusCode {

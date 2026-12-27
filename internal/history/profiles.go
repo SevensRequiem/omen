@@ -2,7 +2,9 @@ package history
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,7 @@ var (
 	ErrInvalid         = errors.New("invalid profile")
 	ErrProfileExists   = errors.New("a profile with that name already exists")
 	ErrTooManyProfiles = fmt.Errorf("there is room for %d profiles; remove one first", maxProfiles)
+	ErrProfileChanged  = errors.New("this profile was changed somewhere else since it was opened")
 )
 
 var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -41,6 +44,9 @@ type Profile struct {
 	// Default marks the profile used when a cast names none. Only
 	// SetDefaultProfile and ImportProfiles write it; the other writes ignore it.
 	Default bool `json:"default"`
+	// Rev names the stored fields as they were read, Default aside. Only
+	// UpdateProfile looks at it: given one, it refuses to replace other content.
+	Rev string `json:"rev,omitempty"`
 }
 
 // The default profile is the one chosen with SetDefaultProfile, or failing
@@ -97,6 +103,13 @@ func scanProfile(row interface{ Scan(...any) error }) (Profile, error) {
 		}
 		return Profile{}, err
 	}
+	// JSON keeps the fields apart, so text can't move from one into the next.
+	fields, err := json.Marshal([]string{p.Name, p.Label, p.Place, p.Note, params})
+	if err != nil {
+		return Profile{}, err
+	}
+	sum := sha256.Sum256(fields)
+	p.Rev = hex.EncodeToString(sum[:16])
 	return p, json.Unmarshal([]byte(params), &p.Params)
 }
 
@@ -141,7 +154,7 @@ func (s *Store) write(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := fn(tx); err != nil {
-		for _, plain := range []error{ErrInvalid, ErrNoProfile, ErrProfileExists, ErrTooManyProfiles} {
+		for _, plain := range []error{ErrInvalid, ErrNoProfile, ErrProfileExists, ErrTooManyProfiles, ErrProfileChanged} {
 			if errors.Is(err, plain) {
 				return err
 			}
@@ -215,9 +228,21 @@ func (s *Store) SetProfile(ctx context.Context, p Profile) error {
 }
 
 // UpdateProfile replaces the profile oldName with p, which may have another
-// name. A renamed default stays the default.
+// name. A renamed default stays the default. With p.Rev set, a stored copy that
+// no longer has that revision is ErrProfileChanged and stays as it is.
 func (s *Store) UpdateProfile(ctx context.Context, oldName string, p Profile) error {
-	if err := s.write(ctx, func(tx *sql.Tx) error { return replaceProfile(ctx, tx, oldName, p) }); err != nil {
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		if p.Rev != "" {
+			stored, err := scanProfile(tx.QueryRowContext(ctx, selectProfiles+`WHERE name = ?`, oldName))
+			if err != nil {
+				return err
+			}
+			if stored.Rev != p.Rev {
+				return ErrProfileChanged
+			}
+		}
+		return replaceProfile(ctx, tx, oldName, p)
+	}); err != nil {
 		return err
 	}
 	s.scrub(ctx)
