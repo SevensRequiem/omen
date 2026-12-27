@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,9 +36,12 @@ func openStore(t *testing.T) *history.Store {
 	return s
 }
 
-func get(h http.Handler, target string, hdr map[string]string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, "http://"+addr+target, nil)
-	r.Header.Set("Authorization", "Bearer "+testToken)
+// send adds the JSON content type to a body unless hdr names another.
+func send(h http.Handler, method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "http://"+addr+target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	for k, v := range hdr {
 		if k == "Host" {
 			r.Host = v
@@ -50,8 +54,25 @@ func get(h http.Handler, target string, hdr map[string]string) *httptest.Respons
 	return w
 }
 
+// with returns base with the changes laid over it.
+func with(base map[string]string, changes ...string) map[string]string {
+	out := maps.Clone(base)
+	for i := 0; i < len(changes); i += 2 {
+		out[changes[i]] = changes[i+1]
+	}
+	return out
+}
+
+var bearer = map[string]string{"Authorization": "Bearer " + testToken}
+
+func get(h http.Handler, target string, hdr map[string]string) *httptest.ResponseRecorder {
+	all := with(bearer)
+	maps.Copy(all, hdr)
+	return send(h, http.MethodGet, target, "", all)
+}
+
 func newHandler(s *history.Store) http.Handler {
-	return New(s, slog.New(slog.NewTextHandler(io.Discard, nil)), addr, testToken)
+	return New(s, slog.New(slog.DiscardHandler), addr, testToken, "v9.9.9")
 }
 
 func TestNoHistory(t *testing.T) {
@@ -144,7 +165,7 @@ func TestCastCarriesText(t *testing.T) {
 
 func TestUI(t *testing.T) {
 	h := newHandler(nil)
-	noToken := map[string]string{"Authorization": ""}
+	noToken := map[string]string{"Authorization": "", "Host": pageHost}
 	page := get(h, "/", noToken)
 	csp := page.Header().Get("Content-Security-Policy")
 	_, rest, _ := strings.Cut(csp, "'nonce-")
@@ -280,7 +301,7 @@ func TestMethodNotAllowed(t *testing.T) {
 func TestServeStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := Serve(ctx, "127.0.0.1:0", nil, slog.New(slog.NewTextHandler(io.Discard, nil)), testToken); err != nil {
+	if err := Serve(ctx, "127.0.0.1:0", nil, slog.New(slog.DiscardHandler), testToken, "dev"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -407,7 +428,7 @@ func TestUnix(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "d", "s.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "unix:"+sock, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), "") }()
+	go func() { done <- Serve(ctx, "unix:"+sock, nil, slog.New(slog.DiscardHandler), "", "dev") }()
 	for range 1000 {
 		select {
 		case err := <-done:

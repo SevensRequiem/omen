@@ -40,49 +40,162 @@
       </select>
     </label>
   </header>
+  <nav id="views" class="views inner" aria-label="rooms">
+    <a href="#cast" data-view="cast">✦ cast</a>
+    <a href="#profiles" data-view="profiles">☽ profiles</a>
+    <a href="#journal" data-view="journal">✧ journal</a>
+    <a href="#daemon" data-view="daemon">☉ daemon</a>
+  </nav>
   <main>
     <form id="gate" class="card gate" autocomplete="on">
       <h2>the door is locked</h2>
-      <p>Paste the key from the <code>token</code> file beside the history database, usually <code>~/.local/share/omen/token</code>. It stays in this tab's memory and is gone on reload; a password manager can keep it for you.</p>
+      <p>Run <code>omen open</code> in a terminal and it lets you in.</p>
+      <p class="dim">Or paste the key from the <code>token</code> file beside the history database, usually <code>~/.local/share/omen/token</code>. The page does not keep it; a password manager can.</p>
       <input type="text" name="username" value="omen" autocomplete="username" class="ghost" tabindex="-1" aria-hidden="true">
       <label for="key">key</label>
       <input id="key" type="password" name="password" autocomplete="current-password" spellcheck="false" required>
       <button type="submit">open</button>
       <p id="gatemsg" class="err" role="alert"></p>
     </form>
-    <nav id="oracles" class="card inner" aria-label="oracles"><div id="people"></div></nav>
-    <section id="altar" class="card inner">
-      <h2 id="oname"></h2>
-      <p id="oshort" class="dim"></p>
-      <form id="cast">
-        <div id="fields"></div>
-        <button type="submit">cast</button>
+
+    <div id="view-cast" class="view inner">
+      <nav id="oracles" class="card" aria-label="oracles"><div id="people"></div></nav>
+      <section id="altar" class="card">
+        <h2 id="oname"></h2>
+        <p id="oshort" class="dim"></p>
+        <form id="casting">
+          <div id="fields"></div>
+          <button type="submit">cast</button>
+        </form>
+        <p id="err" class="err" role="alert"></p>
+        <div id="reading" hidden>
+          <p id="stamp" class="dim"></p>
+          <div id="wheel"></div>
+          <div id="swatch" hidden></div>
+          <pre id="text"></pre>
+          <details>
+            <summary>json</summary>
+            <pre id="json"></pre>
+          </details>
+        </div>
+      </section>
+      <aside id="lately" class="card">
+        <h2>lately</h2>
+        <p id="latelymsg" class="dim" role="status"></p>
+        <ol id="recent" class="entries"></ol>
+      </aside>
+    </div>
+
+    <div id="view-profiles" class="view inner" hidden>
+      <section class="card" aria-labelledby="folkhead">
+        <h2 id="folkhead">profiles</h2>
+        <p id="folkmsg" class="err" role="alert"></p>
+        <ul id="folk"></ul>
+        <div class="row">
+          <button type="button" id="fresh">new profile</button>
+          <button type="button" id="export">export</button>
+        </div>
+        <fieldset class="import">
+          <legend>import</legend>
+          <label for="file">a file written by export</label>
+          <input type="file" id="file" accept=".json,application/json">
+          <label class="check"><input type="checkbox" id="replace"> replace profiles of the same name</label>
+          <button type="button" id="import">import</button>
+          <p id="importmsg" class="err" role="alert"></p>
+        </fieldset>
+      </section>
+      <form id="person" class="card" autocomplete="off">
+        <h2 id="personhead">a new soul</h2>
+        <label class="field"><span class="fname">name</span>
+          <input id="p-name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" spellcheck="false">
+          <span class="hint">lowercase letters, digits, - or _</span></label>
+        <label class="field"><span class="fname">label</span>
+          <input id="p-label" maxlength="64">
+          <span class="hint">who they are</span></label>
+        <label class="field"><span class="fname">born on</span>
+          <input id="p-date" type="date" required min="1900-01-01" max="2100-12-31"></label>
+        <label class="field"><span class="fname">at</span>
+          <input id="p-time" type="time">
+          <span class="hint">local to the birthplace</span></label>
+        <label class="check"><input type="checkbox" id="p-unknown"> time unknown</label>
+        <p id="p-kept" class="hint" hidden></p>
+        <label class="field"><span class="fname">birthplace</span>
+          <input id="p-place" maxlength="128" spellcheck="false" aria-describedby="placemsg">
+          <span class="hint">type a city, then pick it</span></label>
+        <ul id="matches" aria-label="matching places"></ul>
+        <p id="placemsg" class="hint" role="status"></p>
+        <label class="field"><span class="fname">latitude</span>
+          <input id="p-lat" inputmode="decimal" spellcheck="false">
+          <span class="hint">north positive</span></label>
+        <label class="field"><span class="fname">longitude</span>
+          <input id="p-lon" inputmode="decimal" spellcheck="false">
+          <span class="hint">east positive</span></label>
+        <label class="field"><span class="fname">time zone</span>
+          <input id="p-tz" list="zones" spellcheck="false" placeholder="UTC"></label>
+        <label class="field"><span class="fname">houses</span>
+          <select id="p-houses">
+            <option value="">default (placidus)</option>
+            <option value="placidus">placidus</option>
+            <option value="whole">whole sign</option>
+            <option value="equal">equal</option>
+          </select></label>
+        <label class="field"><span class="fname">note</span>
+          <textarea id="p-note" rows="3" maxlength="1024"></textarea></label>
+        <button type="submit">save</button>
+        <div id="deeds" class="row" hidden>
+          <button type="button" id="p-natal">natal chart</button>
+          <button type="button" id="p-transits">transits</button>
+          <button type="button" id="p-default">make default</button>
+          <button type="button" id="p-copy">duplicate</button>
+          <button type="button" id="p-delete" class="danger">delete</button>
+        </div>
+        <p id="formmsg" class="err" role="alert"></p>
       </form>
-      <p id="err" class="err" role="alert"></p>
-      <div id="reading" hidden>
-        <p id="stamp" class="dim"></p>
-        <div id="wheel"></div>
-        <div id="swatch" hidden></div>
-        <pre id="text"></pre>
-        <details>
-          <summary>json</summary>
-          <pre id="json"></pre>
-        </details>
-      </div>
-    </section>
-    <aside id="journal" class="card inner">
-      <h2>journal</h2>
-      <p id="journalmsg" class="dim"></p>
-      <ol id="entries"></ol>
-    </aside>
+    </div>
+
+    <div id="view-journal" class="view inner" hidden>
+      <section class="card">
+        <h2>journal</h2>
+        <div class="row filters">
+          <label>oracle <select id="j-oracle"><option value="">all of them</option></select></label>
+          <label>search <input id="j-q" type="search" maxlength="200" spellcheck="false"></label>
+          <button type="button" id="j-clear" class="danger">clear all</button>
+        </div>
+        <p id="journalmsg" class="dim" role="status"></p>
+        <ol id="entries" class="entries"></ol>
+        <button type="button" id="more" hidden>older pages</button>
+      </section>
+    </div>
+
+    <div id="view-daemon" class="view inner" hidden>
+      <section class="card">
+        <h2>daemon</h2>
+        <dl>
+          <dt>state</dt><dd id="d-state" role="status"></dd>
+          <dt>version</dt><dd id="d-version"></dd>
+          <dt>address</dt><dd id="d-addr"></dd>
+        </dl>
+        <div class="row">
+          <button type="button" id="knock">knock again</button>
+          <button type="button" id="logout">log out</button>
+        </div>
+        <p id="daemonmsg" class="err" role="alert"></p>
+      </section>
+    </div>
   </main>
   <footer>
     <span class="badge">omen</span>
     <span class="badge">no cloud</span>
     <span class="badge">best viewed at night</span>
   </footer>
+  <dialog id="ask" class="card" aria-labelledby="askq">
+    <p id="askq"></p>
+    <div class="row">
+      <button type="button" id="ask-no">keep it</button>
+      <button type="button" id="ask-yes" class="danger"></button>
+    </div>
+  </dialog>
   <datalist id="zones"></datalist>
-  <datalist id="profiles"></datalist>
   <script src="/static/app.js?v=__V__" defer></script>
 </body>
 </html>
