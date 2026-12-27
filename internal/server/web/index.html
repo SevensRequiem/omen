@@ -49,7 +49,7 @@
   <main>
     <form id="gate" class="card gate" autocomplete="on">
       <h2>the door is locked</h2>
-      <p>Run <code>omen open</code> in a terminal and it lets you in.</p>
+      <p>Run <code>omen open</code> in a terminal and it lets you in. A new tab needs it again.</p>
       <p class="dim">Or paste the key from the <code>token</code> file beside the history database, usually <code>~/.local/share/omen/token</code>. The page does not keep it; a password manager can.</p>
       <input type="text" name="username" value="omen" autocomplete="username" class="ghost" tabindex="-1" aria-hidden="true">
       <label for="key">key</label>
@@ -90,6 +90,7 @@
       <section class="card" aria-labelledby="folkhead">
         <h2 id="folkhead">profiles</h2>
         <p id="folkmsg" class="err" role="alert"></p>
+        <p id="folkempty" class="dim" role="status"></p>
         <ul id="folk"></ul>
         <div class="row">
           <button type="button" id="fresh">new profile</button>
@@ -141,7 +142,7 @@
           </select></label>
         <label class="field"><span class="fname">note</span>
           <textarea id="p-note" rows="3" maxlength="1024"></textarea></label>
-        <button type="submit">save</button>
+        <button type="submit" id="p-save">save</button>
         <div id="deeds" class="row" hidden>
           <button type="button" id="p-natal">natal chart</button>
           <button type="button" id="p-transits">transits</button>

@@ -15,14 +15,26 @@
     return b;
   };
 
-  let csrf = '';
+  const KEY = 'omenKey';
+  let key = '';
+  try {
+    key = sessionStorage.getItem(KEY) || '';
+  } catch (err) {}
   let current = null;
+  let turn = 0;
   let profiles = [];
   const oracles = new Map();
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  const remember = (value) => {
+    key = value;
+    try {
+      if (value) sessionStorage.setItem(KEY, value);
+      else sessionStorage.removeItem(KEY);
+    } catch (err) {}
+  };
+
   const lock = (msg) => {
-    csrf = '';
     document.body.classList.add('locked');
     if ($('ask').open) $('ask').close();
     $('gatemsg').textContent = msg || '';
@@ -31,7 +43,7 @@
 
   const send = (method, path, body) => {
     const headers = {};
-    if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf;
+    if (key) headers['X-Omen-Key'] = key;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     return fetch(path, {
       method,
@@ -43,26 +55,31 @@
   };
 
   const resume = async () => {
+    if (!key) return false;
+    const used = key;
     const r = await send('GET', '/v1/session');
-    if (!r.ok) return false;
-    csrf = (await r.json()).csrf;
-    return true;
+    if (r.status === 204) return true;
+    if (r.status !== 401 && r.status !== 403) throw new Error('status ' + r.status);
+    if (used === key) remember('');
+    return false;
   };
 
   const api = async (path, method = 'GET', body) => {
+    const used = key;
     let r;
+    let shut;
     try {
       r = await send(method, path, body);
-      if (r.status === 403 && method !== 'GET') {
-        const stale = csrf;
-        if (await resume() && csrf !== stale) r = await send(method, path, body);
-      }
+      shut = r.status === 401 || (r.status === 403 && !await resume());
     } catch (err) {
       throw new Error('the oracle did not answer');
     }
     const out = r.status === 204 ? null : await r.json().catch(() => null);
-    if (r.status === 401) {
-      lock('the session ended. run omen open again.');
+    if (shut) {
+      if (used === key || !key) {
+        remember('');
+        lock('the session ended. run omen open again.');
+      }
       throw new Error('the door is locked');
     }
     if (!r.ok) throw new Error(out && out.error ? out.error : 'request failed (' + r.status + ')');
@@ -199,6 +216,7 @@
   };
 
   const select = (o) => {
+    turn++;
     current = o;
     for (const [name, x] of oracles) x.button.classList.toggle('on', name === o.name);
     $('oname').textContent = o.name;
@@ -267,13 +285,14 @@
   };
 
   const cast = async (oracle, q) => {
+    const mine = ++turn;
     $('err').textContent = '';
     try {
       const res = await api('/v1/cast/' + encodeURIComponent(oracle) + '?' + q);
-      if (current && current.name === oracle) show(res);
       if (res.id !== undefined) loadLately();
+      if (mine === turn) show(res);
     } catch (err) {
-      $('err').textContent = err.message;
+      if (mine === turn) $('err').textContent = err.message;
     }
   };
 
@@ -292,6 +311,7 @@
   };
 
   const reopen = (e) => {
+    turn++;
     const x = oracles.get(e.oracle);
     if (x) select(x.o);
     go('cast');
@@ -310,9 +330,14 @@
     cast(e.oracle, q);
   };
 
+  const headline = (text) => {
+    const lines = text.split('\n');
+    return lines.find((l) => !l.startsWith('──')) ?? lines[0];
+  };
+
   const entryButton = (e) => {
     const b = button(undefined, 'entry', () => reopen(e));
-    b.append(el('span', 'ename', e.oracle), el('span', 'dim', new Date(e.at).toLocaleString()), el('span', 'eline', e.text.split('\n')[0]));
+    b.append(el('span', 'ename', e.oracle), el('span', 'dim', new Date(e.at).toLocaleString()), el('span', 'eline', headline(e.text)));
     return b;
   };
 
@@ -405,6 +430,18 @@
   let editing = null;
   let dirty = false;
   let kept = null;
+  let sheet = 0;
+  let strokes = 0;
+  let roll = 0;
+  let lookup = 0;
+  let hunting = 0;
+
+  const forgetPlaces = () => {
+    lookup++;
+    clearTimeout(hunting);
+    hunting = 0;
+    $('matches').replaceChildren();
+  };
 
   const markProfile = () => {
     for (const b of $('folk').querySelectorAll('button')) {
@@ -419,8 +456,9 @@
   const edit = (p) => {
     editing = p;
     dirty = false;
+    sheet++;
     $('person').reset();
-    $('matches').replaceChildren();
+    forgetPlaces();
     for (const id of ['formmsg', 'placemsg']) $(id).textContent = '';
     $('personhead').textContent = p ? p.name : 'a new soul';
     $('deeds').hidden = !p;
@@ -430,12 +468,12 @@
     for (const k of ['lat', 'lon', 'tz', 'houses']) $('p-' + k).value = first(params, k);
 
     const date = first(params, 'date');
-    const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d))?/.exec(date);
+    const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d{1,2}):(\d\d))?/.exec(date);
     $('p-date').value = m ? m[1] : '';
-    $('p-time').value = m && m[2] ? m[2] : '';
-    $('p-unknown').checked = Boolean(m) && !m[2];
+    $('p-time').value = m && m[2] ? m[2].padStart(2, '0') + ':' + m[3] : '';
+    $('p-unknown').checked = Boolean(m) && m[1] === date;
     $('p-time').disabled = $('p-unknown').checked;
-    const plain = m && m[0] === date;
+    const plain = m && m[0] === date && (!m[2] || m[2].length === 2);
     kept = date && !plain ? { date, day: $('p-date').value, time: $('p-time').value } : null;
     $('p-kept').hidden = !kept;
     $('p-kept').textContent = kept ? 'saved as ' + date + '. it stays so unless you change the date or time, which are then read in the zone below.' : '';
@@ -444,17 +482,41 @@
 
   const mayLeave = async () => !dirty || ask('leave the unsaved changes behind?', 'discard');
 
+  const stored = (p) => JSON.stringify({ ...p, default: false });
+
+  const settle = () => {
+    if (!editing) return;
+    const fresh = profiles.find((p) => p.name === editing.name) || null;
+    if (fresh && stored(fresh) === stored(editing)) return;
+    if (!dirty) {
+      const msg = $('formmsg').textContent;
+      edit(fresh);
+      $('formmsg').textContent = msg;
+      return;
+    }
+    $('formmsg').textContent = fresh ?
+      'the stored copy changed since you opened this. saving will write over it.' :
+      'this one was struck from the book elsewhere. duplicate it to write it again.';
+  };
+
   const loadProfiles = async () => {
+    const mine = ++roll;
+    let list;
     try {
-      profiles = await api('/v1/profile-data');
+      list = await api('/v1/profile-data');
     } catch (err) {
+      if (mine !== roll) return;
       profiles = [];
       $('folk').replaceChildren();
       $('people').replaceChildren();
+      $('folkempty').textContent = '';
       $('folkmsg').textContent = err.message;
       return;
     }
-    $('folkmsg').textContent = profiles.length ? '' : 'no one is written here yet.';
+    if (mine !== roll) return;
+    profiles = list;
+    $('folkmsg').textContent = '';
+    $('folkempty').textContent = profiles.length ? '' : 'no one is written here yet.';
     $('folk').replaceChildren(...profiles.map((p) => {
       const li = el('li');
       const b = button(undefined, 'entry', async () => {
@@ -478,6 +540,7 @@
     }
     const picker = $('fields').querySelector('select[name=profile]');
     if (picker) offerProfiles(picker);
+    settle();
     markProfile();
   };
 
@@ -504,6 +567,7 @@
 
   $('person').addEventListener('input', () => {
     dirty = true;
+    strokes++;
   });
   $('p-unknown').addEventListener('change', () => {
     $('p-time').disabled = $('p-unknown').checked;
@@ -511,20 +575,41 @@
 
   $('person').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    const save = $('p-save');
+    if (save.disabled) return;
     $('formmsg').textContent = '';
-    if (!$('p-unknown').checked && !$('p-time').value) {
+    const untouched = kept && $('p-date').value === kept.day && $('p-time').value === kept.time;
+    if (!$('p-unknown').checked && !$('p-time').value && !untouched) {
       $('formmsg').textContent = 'give the time of birth, or tick time unknown.';
       $('p-time').focus();
       return;
     }
     const p = written();
+    const was = editing;
+    const mine = sheet;
+    const typed = strokes;
+    save.disabled = true;
     try {
-      const saved = editing ? await api(profilePath(editing.name), 'PUT', p) : await api('/v1/profiles', 'POST', p);
-      edit(saved);
+      const saved = was ? await api(profilePath(was.name), 'PUT', p) : await api('/v1/profiles', 'POST', p);
+      if (mine !== sheet) {
+        await loadProfiles();
+        return;
+      }
+      if (typed === strokes) {
+        edit(saved);
+      } else {
+        editing = saved;
+        $('personhead').textContent = saved.name;
+        $('deeds').hidden = false;
+      }
+      const shown = sheet;
       await loadProfiles();
-      $('formmsg').textContent = 'written down.';
+      if (shown === sheet) $('formmsg').textContent = 'written down.';
     } catch (err) {
-      $('formmsg').textContent = err.message;
+      if (mine === sheet) $('formmsg').textContent = err.message;
+      else $('folkmsg').textContent = p.name + ' was not saved: ' + err.message;
+    } finally {
+      save.disabled = false;
     }
   });
 
@@ -537,6 +622,7 @@
     const name = (editing.name.slice(0, 27) + '-copy');
     editing = null;
     dirty = true;
+    sheet++;
     $('p-name').value = name;
     $('personhead').textContent = 'a new soul';
     $('deeds').hidden = true;
@@ -548,12 +634,14 @@
   $('p-transits').addEventListener('click', () => castFor('transits', editing.name));
   $('p-default').addEventListener('click', async () => {
     $('formmsg').textContent = '';
+    const { name } = editing;
+    const mine = sheet;
     try {
-      await api('/v1/default-profile', 'PUT', { name: editing.name });
+      await api('/v1/default-profile', 'PUT', { name });
       await loadProfiles();
-      $('formmsg').textContent = editing.name + ' is the default now.';
+      if (mine === sheet) $('formmsg').textContent = name + ' is the default now.';
     } catch (err) {
-      $('formmsg').textContent = err.message;
+      if (mine === sheet) $('formmsg').textContent = err.message;
     }
   });
   $('p-delete').addEventListener('click', async () => {
@@ -561,7 +649,7 @@
     if (!await ask('strike ' + name + ' from the book? their birth data goes with them.', 'delete')) return;
     try {
       await api(profilePath(name), 'DELETE');
-      edit(null);
+      if (editing && editing.name === name) edit(null);
       await loadProfiles();
       $('p-name').focus();
     } catch (err) {
@@ -569,21 +657,21 @@
     }
   });
 
-  let lookup = 0;
-  let hunting;
   const pickPlace = (p) => {
-    lookup++;
+    forgetPlaces();
     $('p-place').value = p.label;
     $('p-lat').value = p.lat;
     $('p-lon').value = p.lon;
     $('p-tz').value = p.tz;
-    $('matches').replaceChildren();
     $('placemsg').textContent = p.label + ': ' + p.lat + ', ' + p.lon + ', ' + p.tz;
     dirty = true;
+    strokes++;
     $('p-place').focus();
   };
 
   const findPlaces = async () => {
+    clearTimeout(hunting);
+    hunting = 0;
     const mine = ++lookup;
     const q = $('p-place').value.trim();
     let found = [];
@@ -608,8 +696,8 @@
   };
 
   $('p-place').addEventListener('input', () => {
-    lookup++;
-    clearTimeout(hunting);
+    forgetPlaces();
+    $('placemsg').textContent = '';
     hunting = setTimeout(findPlaces, 200);
   });
   const walk = (ev) => {
@@ -620,11 +708,11 @@
     } else if (ev.key === 'ArrowUp' && at >= 0) {
       (at ? list[at - 1] : $('p-place')).focus();
     } else if (ev.key === 'Escape') {
-      lookup++;
-      $('matches').replaceChildren();
+      forgetPlaces();
       $('p-place').focus();
-    } else if (ev.key === 'Enter' && at < 0 && list.length) {
-      list[0].click();
+    } else if (ev.key === 'Enter' && at < 0) {
+      if (hunting) findPlaces();
+      else if (list.length) list[0].click();
     } else {
       return;
     }
@@ -675,7 +763,6 @@
       await api('/v1/profile-data', 'POST', { profiles: list, replace: $('replace').checked });
       $('file').value = '';
       await loadProfiles();
-      if (editing && !dirty) edit(profiles.find((p) => p.name === editing.name) || null);
       msg.textContent = list.length + (list.length === 1 ? ' profile' : ' profiles') + ' written in.';
     } catch (err) {
       msg.textContent = err.message;
@@ -700,6 +787,7 @@
   $('logout').addEventListener('click', async () => {
     try {
       await api('/v1/session', 'DELETE');
+      remember('');
       location.replace(location.pathname);
     } catch (err) {
       $('daemonmsg').textContent = err.message;
@@ -736,7 +824,7 @@
   const login = async (secret) => {
     const r = await send('POST', '/v1/session', secret);
     if (!r.ok) return false;
-    csrf = (await r.json()).csrf;
+    remember((await r.json()).key);
     return true;
   };
 
