@@ -9,6 +9,6 @@ import (
 
 func Supported(_, _ *os.File) bool { return false }
 
-func Run(_, _ *os.File, _ Caster, _ []string) error {
+func Run(_, _ *os.File, _ Env) error {
 	return errors.New("tui: only on Linux for now")
 }

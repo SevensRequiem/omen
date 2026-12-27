@@ -1,327 +1,370 @@
 // Package tui is the full-screen terminal front end shown by a bare `omen`.
-// Like the CLI and the web UI it is generated from the oracle registry: the
-// model here knows nothing about any one oracle. model.go is pure state and
-// rendering; term_linux.go owns the terminal.
+// Like the CLI and the web UI its cast tab is generated from the oracle
+// registry: the model knows nothing about any one oracle beyond natal's
+// parameters, which are what a profile holds. The model is pure state and
+// rendering; term_linux.go owns the terminal and runs the model's jobs.
 package tui
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/url"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/SevensRequiem/omen/internal/history"
 	"github.com/SevensRequiem/omen/internal/oracle"
+	"github.com/SevensRequiem/omen/internal/places"
 )
 
-const (
-	listWidth = 14
-	// maxValueBytes matches what oracle.Run accepts for one value.
-	maxValueBytes = 512
-)
+// Env is the outside world of the interface. Every function may block and is
+// called off the UI loop, several at a time.
+type Env struct {
+	// Cast casts one oracle and returns its terminal text. The caller wires in
+	// profiles and the journal, as the CLI does.
+	Cast   func(o oracle.Oracle, v url.Values) (string, error)
+	Places func(q string, limit int) []places.Place
 
-type keyCode int
+	// The store functions are all nil when history is off.
+	Profiles          func(context.Context) ([]history.Profile, error)
+	CreateProfile     func(context.Context, history.Profile) error
+	UpdateProfile     func(ctx context.Context, oldName string, p history.Profile) error
+	CopyProfile       func(ctx context.Context, from, to string) error
+	DeleteProfile     func(ctx context.Context, name string) (bool, error)
+	SetDefaultProfile func(ctx context.Context, name string) error
+	Readings          func(context.Context, history.Query) ([]history.Entry, error)
+	DeleteReading     func(ctx context.Context, id int64) (bool, error)
+	ClearReadings     func(context.Context) (int64, error)
 
-const (
-	keyRune keyCode = iota
-	keyUp
-	keyDown
-	keyEnter
-	keyTab
-	keyBackTab
-	keyEsc
-	keyBackspace
-	keyPgUp
-	keyPgDn
-	keyCtrlC
-)
-
-type key struct {
-	code keyCode
-	r    rune
+	// The daemon functions are optional; what is nil is not offered.
+	Status   func(context.Context) DaemonStatus
+	Install  func(context.Context, io.Writer) error
+	OpenPage func(context.Context) error
 }
 
-// parseKeys turns raw terminal input into keys. Unknown escape sequences and
-// control bytes are dropped rather than typed into a field.
-func parseKeys(b []byte) []key {
-	var out []key
-	for len(b) > 0 {
-		switch c := b[0]; {
-		case c == 0x1b && len(b) > 2 && (b[1] == '[' || b[1] == 'O'):
-			end := 2
-			for end < len(b) && (b[end] < 0x40 || b[end] > 0x7e) {
-				end++
-			}
-			if end == len(b) {
-				return out
-			}
-			codes := map[string]keyCode{"A": keyUp, "B": keyDown, "Z": keyBackTab, "5~": keyPgUp, "6~": keyPgDn}
-			if code, ok := codes[string(b[2:end+1])]; ok {
-				out = append(out, key{code: code})
-			}
-			b = b[end+1:]
-		case c == 0x1b:
-			out = append(out, key{code: keyEsc})
-			b = b[1:]
-		case c == '\r' || c == '\n':
-			out = append(out, key{code: keyEnter})
-			b = b[1:]
-		case c == '\t':
-			out = append(out, key{code: keyTab})
-			b = b[1:]
-		case c == 0x7f || c == 0x08:
-			out = append(out, key{code: keyBackspace})
-			b = b[1:]
-		case c == 0x03:
-			out = append(out, key{code: keyCtrlC})
-			b = b[1:]
-		case c < 0x20:
-			b = b[1:]
-		default:
-			r, size := utf8.DecodeRune(b)
-			if r != utf8.RuneError {
-				out = append(out, key{code: keyRune, r: r})
-			}
-			b = b[size:]
-		}
-	}
-	return out
+// DaemonStatus is what the status line says about the background service.
+type DaemonStatus struct {
+	Installed, Up, Current bool
+	Version, Addr          string
 }
 
-// Caster casts one oracle and returns its terminal text. The caller wires in
-// profiles and the journal, as the CLI does.
-type Caster func(o oracle.Oracle, v url.Values) (string, error)
+type tabID int
+
+const (
+	tabCast tabID = iota
+	tabProfiles
+	tabJournal
+)
+
+// work runs off the UI loop and returns what to do with its result on it.
+type work func(context.Context) func(*model)
+
+type job struct {
+	run work
+	// keep marks work that writes, which quitting gives a moment to finish.
+	keep bool
+}
+
+// slot holds one kind of read. Only one runs at a time, and a result that was
+// asked for again meanwhile is dropped, so an old answer can't cover a new one.
+type slot struct {
+	busy bool
+	next *job
+}
+
+type confirmation struct {
+	question string
+	yes      func()
+}
 
 type model struct {
-	oracles  []oracle.Oracle
-	cast     Caster
-	profiles []string
-	sel      int
-	// focus is the field being edited, or -1 when the oracle list has the keys.
-	focus  int
-	values map[string]map[string]string
-	text   string
-	failed bool
-	scroll int
-	w, h   int
-	color  bool
+	env   Env
+	tab   tabID
+	w, h  int
+	color bool
+	jobs  []job
+
+	msg     string
+	failed  bool
+	confirm *confirmation
+	// writing allows one change to the store at a time, so two can't land in
+	// the other order.
+	writing bool
+	// report replaces the body until a key is pressed.
+	report     string
+	status     *DaemonStatus
+	statusSlot slot
+	installing bool
+
+	casting castTab
+	prof    profilesTab
+	journal journalTab
+	// places outlives any one profile form, so only one search ever runs.
+	places slot
 }
 
-func newModel(cast Caster, profiles []string, color bool) *model {
-	return &model{oracles: oracle.All(), cast: cast, profiles: profiles, focus: -1, values: map[string]map[string]string{}, w: 80, h: 24, color: color}
+func newModel(env Env, color bool) *model {
+	m := &model{env: env, w: 80, h: 24, color: color, casting: newCastTab()}
+	m.loadProfiles()
+	m.refreshStatus()
+	return m
 }
 
-func (m *model) current() oracle.Oracle { return m.oracles[m.sel] }
-
-func (m *model) value(p oracle.Param) string { return m.values[m.current().Name][p.Name] }
-
-func (m *model) setValue(p oracle.Param, v string) {
-	name := m.current().Name
-	if m.values[name] == nil {
-		m.values[name] = map[string]string{}
-	}
-	m.values[name][p.Name] = v
+// take hands the queued jobs to the caller, which must run each of them.
+func (m *model) take() []job {
+	jobs := m.jobs
+	m.jobs = nil
+	return jobs
 }
 
-func (m *model) query() url.Values {
-	o := m.current()
-	v := url.Values{}
-	for _, p := range o.Params {
-		val := strings.TrimSpace(m.value(p))
-		switch {
-		case val == "":
-		case o.Variadic && p.Name == o.Positional:
-			for _, part := range strings.Split(val, ",") {
-				if part = strings.TrimSpace(part); part != "" {
-					v.Add(p.Name, part)
+// safely turns a panic in a job into a message: one in a goroutine would end
+// the process with the terminal still raw.
+func safely(w work, done func(*model)) work {
+	return func(ctx context.Context) (apply func(*model)) {
+		defer func() {
+			if r := recover(); r != nil {
+				apply = func(m *model) {
+					done(m)
+					m.say(fmt.Sprintf("internal error: %v", r), true)
 				}
 			}
-		default:
-			v.Set(p.Name, val)
+		}()
+		then := w(ctx)
+		return func(m *model) {
+			done(m)
+			then(m)
+		}
+	}
+}
+
+func (m *model) latest(s *slot, keep bool, w work) {
+	if s.busy {
+		s.next = &job{w, keep}
+		return
+	}
+	s.busy = true
+	run := safely(w, func(*model) {})
+	m.jobs = append(m.jobs, job{keep: keep, run: func(ctx context.Context) func(*model) {
+		apply := run(ctx)
+		return func(m *model) {
+			s.busy = false
+			if n := s.next; n != nil {
+				s.next = nil
+				m.latest(s, n.keep, n.run)
+				return
+			}
+			apply(m)
+		}
+	}})
+}
+
+// write changes the store. then runs on the UI loop with the outcome.
+func (m *model) write(fn func(context.Context) error, then func(*model, error)) {
+	if m.writing {
+		m.say("still saving the last change", true)
+		return
+	}
+	m.writing = true
+	m.jobs = append(m.jobs, job{keep: true, run: safely(func(ctx context.Context) func(*model) {
+		err := fn(ctx)
+		return func(m *model) { then(m, err) }
+	}, func(m *model) { m.writing = false })})
+}
+
+func (m *model) say(s string, failed bool) { m.msg, m.failed = s, failed }
+
+func (m *model) ask(question string, yes func()) {
+	m.confirm = &confirmation{question, yes}
+}
+
+func (m *model) history() bool { return m.env.Profiles != nil }
+
+// typing reports whether a text field has the keys.
+func (m *model) typing() bool {
+	switch m.tab {
+	case tabCast:
+		return m.casting.focus >= 0
+	case tabProfiles:
+		if m.prof.form != nil {
+			return m.prof.form.focus < fieldSave
+		}
+		return m.prof.copyFrom != ""
+	default:
+		return m.journal.typing
+	}
+}
+
+func (m *model) switchTab(t tabID) {
+	m.tab = t
+	// The CLI and the page change the same file, so look again on arrival.
+	switch t {
+	case tabProfiles:
+		m.loadProfiles()
+	case tabJournal:
+		m.loadJournal()
+	}
+}
+
+func (m *model) quit() bool {
+	if f := m.prof.form; f != nil && f.dirty() {
+		m.ask("discard the unsaved profile and quit?", nil)
+		return false
+	}
+	return true
+}
+
+// press applies one key and reports whether to quit.
+func (m *model) press(k key) bool {
+	if k.code == keyCtrlC {
+		return true
+	}
+	if c := m.confirm; c != nil {
+		m.confirm = nil
+		if k.code != keyRune || k.r != 'y' && k.r != 'Y' {
+			return false
+		}
+		// A question with nothing to do is the one about quitting.
+		if c.yes == nil {
+			return true
+		}
+		c.yes()
+		return false
+	}
+	if m.report != "" {
+		m.report = ""
+		return false
+	}
+	m.msg = ""
+	// The form's result closes it, so nothing may be typed into it meanwhile.
+	if m.writing && m.tab == tabProfiles && m.prof.form != nil {
+		m.say("saving…", false)
+		return false
+	}
+	if k.code == keyRune && !m.typing() {
+		switch k.r {
+		case '1', '2', '3':
+			m.switchTab(tabID(k.r - '1'))
+			return false
+		case 'w':
+			if m.env.OpenPage != nil {
+				m.openPage()
+				return false
+			}
+		case 'i':
+			if m.env.Install != nil {
+				m.ask("install or upgrade the daemon?", m.install)
+				return false
+			}
+		case 'q':
+			// Inside the form or an open entry, esc is the way out.
+			switch {
+			case m.tab == tabProfiles && m.prof.form != nil:
+			case m.tab == tabJournal && m.journal.open != nil:
+				m.journal.open = nil
+				return false
+			default:
+				return m.quit()
+			}
+		}
+	}
+	switch m.tab {
+	case tabCast:
+		m.pressCast(k)
+	case tabProfiles:
+		m.pressProfiles(k)
+	default:
+		m.pressJournal(k)
+	}
+	return false
+}
+
+// step is the direction an up or down key, or j and k, moves in a list.
+func step(k key) int {
+	switch {
+	case k.code == keyUp, k.code == keyRune && k.r == 'k':
+		return -1
+	case k.code == keyDown, k.code == keyRune && k.r == 'j':
+		return 1
+	}
+	return 0
+}
+
+// edit applies typing to a field value of at most limit bytes.
+func edit(v string, k key, limit int) string {
+	switch k.code {
+	case keyBackspace:
+		_, size := utf8.DecodeLastRuneInString(v)
+		return v[:len(v)-size]
+	case keyRune:
+		if next := v + string(k.r); len(next) <= limit {
+			return next
 		}
 	}
 	return v
 }
 
-func (m *model) run() {
-	text, err := m.cast(m.current(), m.query())
-	m.text, m.failed, m.scroll = text, err != nil, 0
-	if err != nil {
-		m.text = err.Error()
-	}
-}
-
-// press applies one key and reports whether to quit.
-func (m *model) press(k key) bool {
-	params := m.current().Params
-	switch k.code {
-	case keyCtrlC:
-		return true
-	case keyPgUp:
-		m.scroll = max(m.scroll-m.h/2, 0)
-	case keyPgDn:
-		m.scroll += m.h / 2
-	case keyEnter:
-		m.run()
-	case keyEsc:
-		m.focus = -1
-	case keyTab, keyBackTab:
-		step := 1
-		if k.code == keyBackTab {
-			step = -1
-		}
-		// The list is one more stop in the cycle, at -1.
-		m.focus = (m.focus+1+step+len(params)+1)%(len(params)+1) - 1
-	case keyUp, keyDown:
-		step := 1
-		if k.code == keyUp {
-			step = -1
-		}
-		if m.focus >= 0 {
-			m.focus = min(max(m.focus+step, 0), len(params)-1)
-			break
-		}
-		m.sel = min(max(m.sel+step, 0), len(m.oracles)-1)
-		m.text, m.failed, m.scroll = "", false, 0
-	case keyBackspace:
-		if m.focus >= 0 && !params[m.focus].Bool {
-			v := m.value(params[m.focus])
-			_, size := utf8.DecodeLastRuneInString(v)
-			m.setValue(params[m.focus], v[:len(v)-size])
-		}
-	case keyRune:
-		switch {
-		case m.focus < 0 && k.r == 'q':
-			return true
-		case m.focus < 0 && (k.r == 'j' || k.r == 'k'):
-			code := keyDown
-			if k.r == 'k' {
-				code = keyUp
-			}
-			return m.press(key{code: code})
-		case m.focus < 0:
-		case params[m.focus].Bool:
-			if k.r == ' ' {
-				v := ""
-				if m.value(params[m.focus]) == "" {
-					v = "true"
-				}
-				m.setValue(params[m.focus], v)
-			}
-		default:
-			if v := m.value(params[m.focus]) + string(k.r); len(v) <= maxValueBytes {
-				m.setValue(params[m.focus], v)
-			}
-		}
-	}
-	return false
-}
-
-// wrap breaks text into lines of at most width runes.
-func wrap(text string, width int) []string {
-	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		r := []rune(line)
-		for len(r) > width {
-			out = append(out, string(r[:width]))
-			r = r[width:]
-		}
-		out = append(out, string(r))
-	}
-	return out
-}
-
-func (m *model) paint(code, s string) string {
-	if !m.color || s == "" {
-		return s
-	}
-	return "\x1b[" + code + "m" + s + "\x1b[0m"
-}
-
-const (
-	accent = "38;5;141"
-	cyan   = "38;5;80"
-	dim    = "38;5;245"
-	hot    = "38;5;204"
-)
-
-// pane is everything right of the oracle list, unbounded in height.
-func (m *model) pane(width int) []string {
-	o := m.current()
-	lines := []string{m.paint("1;"+cyan, o.Name), m.paint(dim, o.Short), ""}
-	for i, p := range o.Params {
-		val := m.value(p)
-		if p.Bool {
-			val = "[ ]"
-			if m.value(p) != "" {
-				val = "[x]"
-			}
-		} else if val == "" && i != m.focus {
-			val = m.paint(dim, p.Default)
-		}
-		label := fmt.Sprintf("%-10s", p.Name)
-		if i == m.focus {
-			lines = append(lines, m.paint("1;"+accent, "› "+label)+val+m.paint(accent, "▏"))
-			hint := p.Usage
-			switch {
-			case p.Bool:
-				hint += " (space toggles)"
-			case o.Variadic && p.Name == o.Positional:
-				hint += " (separate with commas)"
-			case p.Name == "profile" && len(m.profiles) > 0:
-				hint += " (saved: " + strings.Join(m.profiles, ", ") + ")"
-			}
-			for _, h := range wrap(hint, max(width-4, 1)) {
-				lines = append(lines, "    "+m.paint(dim, h))
-			}
-		} else {
-			lines = append(lines, "  "+m.paint(accent, label)+val)
-		}
-	}
-	if len(o.Params) > 0 {
-		lines = append(lines, "")
-	}
-	style := ""
-	if m.failed {
-		style = hot
-	}
-	for _, l := range wrap(m.text, max(width, 1)) {
-		lines = append(lines, m.paint(style, l))
-	}
-	return lines
-}
-
 // view renders the whole screen as h lines of at most w cells.
 func (m *model) view() []string {
 	bodyH := max(m.h-4, 1)
-	width := max(m.w-listWidth-3, 10)
-	pane := m.pane(width)
-	m.scroll = min(m.scroll, max(len(pane)-bodyH, 0))
-	pane = pane[m.scroll:]
-	// Keep the selection on screen when the list is taller than the body.
-	first := min(max(m.sel-bodyH/2, 0), max(len(m.oracles)-bodyH, 0))
-	out := []string{m.paint("1;"+accent, " ✦ omen") + m.paint(dim, "  a pocket oracle"), ""}
-	for row := range bodyH {
-		left := strings.Repeat(" ", listWidth+2)
-		if i := first + row; i < len(m.oracles) {
-			name := fmt.Sprintf("%-*s", listWidth-2, m.oracles[i].Name)
-			switch {
-			case i == m.sel && m.focus < 0:
-				left = m.paint("1;"+accent, " ✦ "+name) + " "
-			case i == m.sel:
-				left = m.paint(accent, " · "+name) + " "
-			default:
-				left = "   " + name + " "
-			}
+	head := line{{bold, " ✦ omen "}}
+	for i, name := range []string{"cast", "profiles", "journal"} {
+		style := dim
+		if tabID(i) == m.tab {
+			style = title
 		}
-		right := ""
-		if row < len(pane) {
-			right = pane[row]
+		head = append(head, span{style, fmt.Sprintf("  %d %s", i+1, name)})
+	}
+
+	var body []line
+	var help string
+	switch {
+	case m.report != "":
+		for _, l := range wrap(m.report, m.w-2) {
+			body = append(body, text("", " "+l))
 		}
-		out = append(out, left+m.paint(dim, "│")+" "+right)
+		// The end holds the outcome.
+		body = body[max(len(body)-bodyH, 0):]
+		help = "any key closes"
+	case m.tab == tabCast:
+		body, help = m.viewCast(bodyH)
+	case !m.history():
+		body = []line{text(dim, " history is off (--no-history), so there are no profiles or journal")}
+		if m.w < 70 {
+			body = []line{text(dim, " history is off (--no-history):"), text(dim, " no profiles or journal")}
+		}
+		help = "1 cast · q quit"
+	case m.tab == tabProfiles:
+		body, help = m.viewProfiles(bodyH)
+	default:
+		body, help = m.viewJournal(bodyH)
 	}
-	help := " ↑↓ choose · enter cast · tab fields · pgup/pgdn scroll · q quit"
-	if m.focus >= 0 {
-		help = " type to edit · ↑↓ tab fields · enter cast · esc back to the list · ctrl-c quit"
+
+	out := []string{m.render(head), ""}
+	for i := range bodyH {
+		var l line
+		if i < len(body) {
+			l = body[i]
+		}
+		out = append(out, m.render(l))
 	}
-	return append(out, "", m.paint(dim, string([]rune(help)[:min(len([]rune(help)), max(m.w, 1))])))
+	return append(out, m.render(m.statusLine()), m.render(text(dim, " "+help)))
+}
+
+func (m *model) statusLine() line {
+	if m.confirm != nil {
+		return text(hot, " "+m.confirm.question+" [y/n]")
+	}
+	var l line
+	if d := m.daemonText(); d != "" {
+		l = text(cyan, " "+d)
+	}
+	if m.msg != "" {
+		style := ""
+		if m.failed {
+			style = hot
+		}
+		// The message goes first: on a narrow screen it matters more.
+		l = append(line{{style, " " + m.msg + " "}}, l...)
+	}
+	return l
 }
