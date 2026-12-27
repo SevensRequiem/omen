@@ -334,7 +334,7 @@ func TestHeadRejectedAndNotRecorded(t *testing.T) {
 	if w.Code != 405 {
 		t.Errorf("status %d", w.Code)
 	}
-	if got, err := st.List(context.Background(), "", 10); err != nil || len(got) != 0 {
+	if got, err := st.List(context.Background(), history.Query{Limit: 10}); err != nil || len(got) != 0 {
 		t.Errorf("recorded %v, %v", got, err)
 	}
 }

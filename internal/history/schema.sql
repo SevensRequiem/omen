@@ -1,3 +1,4 @@
+-- Version 1. The tables may already exist from before the file was versioned.
 CREATE TABLE IF NOT EXISTS readings (
 	id     INTEGER PRIMARY KEY,
 	at     TEXT NOT NULL,
@@ -15,3 +16,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+ALTER TABLE profiles ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN place TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN note TEXT NOT NULL DEFAULT '';
+-- Unversioned files kept the choice after its profile was removed.
+DELETE FROM settings WHERE key = 'default_profile' AND value NOT IN (SELECT name FROM profiles);

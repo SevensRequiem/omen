@@ -54,10 +54,13 @@ service
 |---------|--------------|
 | `omen` | with no command, on a terminal: a full-screen interface over every oracle. piped or redirected it prints the help |
 | `omen serve [--addr ADDR]` | serve the oracles and history as JSON with a web UI, in the foreground. `ADDR` defaults to `127.0.0.1:7666`, or `unix:PATH` for a socket |
-| `omen history [ORACLE] [-n COUNT]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20 |
-| `omen profile set NAME DATE [natal flags]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles |
+| `omen history [ORACLE] [-n COUNT] [--search TEXT] [--before ID]` | past castings, newest first. `ORACLE` filters by name or alias. `COUNT` is 1 to 1000, default 20. `--search` keeps those with `TEXT` in the reading or its parameters, in any case. `--before` keeps those older than an entry, for paging back |
+| `omen history rm ID`, `omen history clear` | remove one casting, or all of them. `clear` asks first, and needs `--yes` when not on a terminal |
+| `omen profile set NAME DATE [natal flags] [--place TEXT] [--label TEXT] [--note TEXT]` | save a birth time and place under `NAME` (1 to 32 lowercase letters, digits, `-` or `_`), replacing any there. then `omen natal --profile NAME` and `omen transits --profile NAME` fill in whatever you leave out. up to 100 profiles. `--place` finds a city offline and fills in `--lat`, `--lon` and `--tz`; a region or country code narrows it, as in `"springfield, il"` or `"paris fr"`. with `--lat` and `--lon` given it is only stored |
 | `omen profile default NAME` | choose the profile `natal` and `transits` use when given no `DATE` and no `--profile`. a lone profile is the default without being chosen |
-| `omen profile list`, `omen profile rm NAME` | list the profiles with their birth data, or remove one |
+| `omen profile list`, `omen profile show NAME` | list the profiles with their birth data, or show one in full |
+| `omen profile rename NAME NEW`, `omen profile copy NAME NEW`, `omen profile rm NAME` | rename a profile (the default stays the default), copy it, or remove it |
+| `omen profile export`, `omen profile import FILE [--replace]` | print every profile as JSON, or save the ones in such a file, all or none. `-` reads standard input. a name already taken is an error without `--replace`. the entry marked as the default becomes the default |
 
 global flags
 
@@ -135,7 +138,7 @@ The database path is the first of these that is set:
 3. `$XDG_DATA_HOME/omen/history.db`
 4. `~/.local/share/omen/history.db`
 
-The directory is created 0700 and the file 0600. The database runs in WAL mode, so `-wal` and `-shm` files sit next to it. a looser existing file is tightened to 0600. only the newest 10000 castings are kept. parameter values are limited to 512 bytes of text without control characters. `--no-history` skips both reading and writing. Profiles sit in the same database, so they share its permissions and `--no-history` turns them off too. If a casting can't be saved, the reading still prints and a warning goes to stderr.
+The directory is created 0700 and the file 0600. The database runs in WAL mode, so `-wal` and `-shm` files sit next to it. a looser existing file is tightened to 0600. only the newest 10000 castings are kept. parameter values are limited to 512 bytes of text without control characters. `--no-history` skips both reading and writing. What you remove is overwritten in the file, not just unlinked. omen upgrades an older file when it opens it, and refuses one from a newer omen. Profiles sit in the same database, so they share its permissions and `--no-history` turns them off too. If a casting can't be saved, the reading still prints and a warning goes to stderr.
 
 ```
 omen history tarot -n 5
@@ -214,3 +217,5 @@ source <(omen completion bash)
 ## license
 
 MIT. See `LICENSE`.
+
+City data from GeoNames (geonames.org), CC BY 4.0.

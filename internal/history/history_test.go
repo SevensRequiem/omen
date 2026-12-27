@@ -43,7 +43,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.List(context.Background(), "", 10)
+	got, err := s.List(context.Background(), Query{Limit: 10})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("List = %v, %v", got, err)
 	}
@@ -84,17 +84,21 @@ func TestListOrderFilterLimit(t *testing.T) {
 	cases := []struct {
 		name   string
 		oracle string
+		before int64
 		limit  int
 		want   []int64
 	}{
-		{"all newest first", "", 10, []int64{5, 4, 3, 2, 1}},
-		{"limit", "", 2, []int64{5, 4}},
-		{"filter", "flip", 10, []int64{5, 3, 1}},
-		{"filter and limit", "roll", 1, []int64{4}},
-		{"no match", "tarot", 10, nil},
+		{"all newest first", "", 0, 10, []int64{5, 4, 3, 2, 1}},
+		{"limit", "", 0, 2, []int64{5, 4}},
+		{"filter", "flip", 0, 10, []int64{5, 3, 1}},
+		{"filter and limit", "roll", 0, 1, []int64{4}},
+		{"no match", "tarot", 0, 10, nil},
+		{"before is exclusive", "", 3, 10, []int64{2, 1}},
+		{"before and filter", "flip", 5, 1, []int64{3}},
+		{"before the first", "", 1, 10, nil},
 	}
 	for _, c := range cases {
-		got, err := s.List(ctx, c.oracle, c.limit)
+		got, err := s.List(ctx, Query{Oracle: c.oracle, Before: c.before, Limit: c.limit})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -107,7 +111,7 @@ func TestListOrderFilterLimit(t *testing.T) {
 			}
 		}
 	}
-	if _, err := s.List(ctx, "", 0); err == nil {
+	if _, err := s.List(ctx, Query{}); err == nil {
 		t.Error("limit 0 accepted")
 	}
 }
@@ -140,7 +144,7 @@ func TestTrimKeepsNewest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.List(ctx, "", 100)
+	got, err := s.List(ctx, Query{Limit: 100})
 	if err != nil || len(got) != 5 || got[0].ID != 9 || got[4].ID != 5 {
 		t.Fatalf("got %d entries, %v", len(got), err)
 	}
@@ -180,7 +184,7 @@ func TestProfiles(t *testing.T) {
 	if err := s.ApplyProfile(ctx, o, url.Values{"profile": {"me"}}); !errors.Is(err, ErrNoProfile) {
 		t.Fatalf("missing profile: %v", err)
 	}
-	saved := url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}, "lat": {"41.88"}}
+	saved := url.Values{"date": {"1990-05-17 14:30"}, "tz": {"America/Chicago"}, "lat": {"41.88"}, "lon": {"-87.63"}}
 	for range 2 {
 		if err := s.SetProfile(ctx, Profile{Name: "me", Params: saved}); err != nil {
 			t.Fatal(err)
@@ -212,7 +216,7 @@ func TestProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetProfile(ctx, Profile{Name: "one-too-many", Params: saved}); err == nil {
+	if err := s.SetProfile(ctx, Profile{Name: "one-too-many", Params: saved}); !errors.Is(err, ErrTooManyProfiles) {
 		t.Error("the profile cap did not hold")
 	}
 	if err := s.SetProfile(ctx, Profile{Name: "me", Params: url.Values{"date": {"2000-01-01"}}}); err != nil {

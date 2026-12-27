@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,7 +111,7 @@ func TestRecordedLandsInDB(t *testing.T) {
 			t.Fatalf("%s: %q %v", name, errOut, err)
 		}
 	}
-	entries, err := openStore(t, db).List(context.Background(), "", 10)
+	entries, err := openStore(t, db).List(context.Background(), history.Query{Limit: 10})
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("entries = %v, %v", entries, err)
 	}
@@ -155,6 +156,119 @@ func TestHistoryAliasAndUnknown(t *testing.T) {
 	}
 	if _, _, err := run(t, "history", "nope", "--db", db); err == nil || !strings.Contains(err.Error(), "unknown oracle") {
 		t.Errorf("unknown: %v", err)
+	}
+}
+
+func TestHistoryRemove(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "h.db")
+	for range 3 {
+		if _, _, err := run(t, "flip", "--db", db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := run(t, "history", "rm", "2", "--db", db); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"rm", "2"}, {"rm", "x"}, {"rm"}, {"--before", "0"}, {"clear"}, {"clear", "--yes", "--no-history"}} {
+		if _, _, err := run(t, append([]string{"history", "--db", db}, args...)...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	if out, _, err := run(t, "history", "--db", db, "--before", "3"); err != nil || strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "1  ") {
+		t.Errorf("before 3: %q, %v", out, err)
+	}
+	if out, _, err := run(t, "history", "clear", "--yes", "--db", db); err != nil || out != "removed 2\n" {
+		t.Errorf("clear: %q, %v", out, err)
+	}
+	if out, _, err := run(t, "history", "--db", db); err != nil || out != "" {
+		t.Errorf("after clearing: %q, %v", out, err)
+	}
+}
+
+func TestProfilePlace(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		// want holds place, tz, lat and lon; empty means the command must fail.
+		want    []string
+		message string
+	}{
+		{"fills all three", []string{"--place", "chicago, il"}, []string{"Chicago, IL, US", "America/Chicago", "41.8500", "-87.6500"}, ""},
+		{"a given zone stays", []string{"--place", "chicago, il", "--tz", "UTC"}, []string{"Chicago, IL, US", "UTC", "41.8500", "-87.6500"}, ""},
+		{"with coordinates it is only text", []string{"--place", "the farm", "--lat", "1", "--lon", "2"}, []string{"the farm", "", "1", "2"}, ""},
+		{"namesakes", []string{"--place", "Springfield"}, nil, "Springfield, MO, US"},
+		{"nowhere", []string{"--place", "qqqq"}, nil, "no city"},
+		{"half a coordinate", []string{"--place", "chicago, il", "--lat", "1"}, nil, "both lat and lon"},
+	}
+	for _, c := range cases {
+		db := filepath.Join(t.TempDir(), "h.db")
+		_, _, err := run(t, append([]string{"--db", db, "profile", "set", "me", "1990-05-17 14:30"}, c.args...)...)
+		if c.want == nil {
+			if err == nil || !strings.Contains(err.Error(), c.message) {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		p, err := openStore(t, db).Profile(context.Background(), "me")
+		if got := []string{p.Place, p.Params.Get("tz"), p.Params.Get("lat"), p.Params.Get("lon")}; err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v", c.name, got, err)
+		}
+	}
+}
+
+func TestProfileExportImport(t *testing.T) {
+	dir := t.TempDir()
+	from, to, file := filepath.Join(dir, "a.db"), filepath.Join(dir, "b.db"), filepath.Join(dir, "p.json")
+	for _, args := range [][]string{
+		{"set", "me", "1990-05-17 14:30", "--place", "chicago, il", "--label", "Me", "--note", "two\nlines"},
+		{"copy", "me", "twin"},
+		{"rename", "twin", "other"},
+		{"default", "other"},
+	} {
+		if _, _, err := run(t, append([]string{"--db", from, "profile"}, args...)...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	exported, _, err := run(t, "--db", from, "profile", "export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, s := range map[string]string{
+		"empty":         "",
+		"unknown field": strings.Replace(exported, `"label"`, `"lable"`, 1),
+		"trailing data": exported + "[]",
+		"too big":       exported + strings.Repeat(" ", maxImportBytes),
+	} {
+		write(s)
+		if _, _, err := run(t, "--db", to, "profile", "import", file); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	write(exported)
+	if _, _, err := run(t, "--db", to, "profile", "import", file); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := run(t, "--db", to, "profile", "export"); err != nil || got != exported {
+		t.Errorf("round trip: %v\n%s\nwant\n%s", err, got, exported)
+	}
+	if _, _, err := run(t, "--db", to, "profile", "import", file); err == nil || !strings.Contains(err.Error(), "--replace") {
+		t.Errorf("importing twice: %v", err)
+	}
+	if _, _, err := run(t, "--db", to, "profile", "import", "--replace", file); err != nil {
+		t.Errorf("replacing: %v", err)
+	}
+	if got, _, err := run(t, "--db", to, "profile", "show", "other"); err != nil || !strings.Contains(got, "default yes\n") || !strings.HasSuffix(got, "note    two\n        lines\n") {
+		t.Errorf("show: %v\n%s", err, got)
 	}
 }
 

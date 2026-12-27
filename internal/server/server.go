@@ -281,7 +281,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	entries, err := a.store.List(r.Context(), r.URL.Query().Get("oracle"), limit)
+	entries, err := a.store.List(r.Context(), history.Query{Oracle: r.URL.Query().Get("oracle"), Limit: limit})
 	if err != nil {
 		a.log.LogAttrs(r.Context(), slog.LevelError, "history read failed", slog.Any("err", err))
 		writeErr(w, http.StatusInternalServerError, "internal error")

@@ -1,15 +1,18 @@
 package cmd
 
 import (
-	"encoding/json"
+	"bufio"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/SevensRequiem/omen/internal/history"
 	"github.com/SevensRequiem/omen/internal/oracle"
+	"github.com/SevensRequiem/omen/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -47,42 +50,114 @@ func record(cmd *cobra.Command, env oracle.Envelope) {
 var historyCmd = &cobra.Command{
 	Use:   "history [oracle]",
 	Short: "Show past castings",
-	Args:  cobra.MaximumNArgs(1),
+	Example: `  omen history tarot -n 5
+  omen history --search "the tower"
+  omen history rm 12
+  omen history clear`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		n, _ := cmd.Flags().GetInt("count")
 		if n < 1 || n > 1000 {
 			return errors.New("count must be a whole number from 1 to 1000")
 		}
-		st, err := openHistory(cmd)
-		if err != nil {
-			return fmt.Errorf("open history: %w", err)
+		q := history.Query{Limit: n}
+		q.Text, _ = cmd.Flags().GetString("search")
+		if q.Before, _ = cmd.Flags().GetInt64("before"); cmd.Flags().Changed("before") && q.Before < 1 {
+			return errors.New("before must be the number of an entry")
 		}
-		if st == nil {
-			return errors.New("history is disabled by --no-history")
+		st, err := openJournal(cmd)
+		if err != nil {
+			return err
 		}
 		defer st.Close()
-		name := ""
 		if len(args) > 0 {
 			o, ok := oracle.Find(args[0])
 			if !ok {
 				return fmt.Errorf("unknown oracle %q", args[0])
 			}
-			name = o.Name
+			q.Oracle = o.Name
 		}
-		entries, err := st.List(cmd.Context(), name, n)
+		entries, err := st.List(cmd.Context(), q)
 		if err != nil {
 			return err
 		}
-		out := cmd.OutOrStdout()
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			return enc.Encode(entries)
+			return printJSON(cmd, entries)
 		}
 		for _, e := range entries {
-			fmt.Fprintf(out, "%d  %s  %s  %s\n", e.ID, e.At.Local().Format(time.DateTime), safe(e.Oracle), summary(e.Text))
+			fmt.Fprintf(cmd.OutOrStdout(), "%d  %s  %s  %s\n", e.ID, e.At.Local().Format(time.DateTime), safe(e.Oracle), summary(e.Text))
 		}
 		return nil
+	},
+}
+
+// openJournal is openHistory for the commands that are pointless without it.
+func openJournal(cmd *cobra.Command) (*history.Store, error) {
+	st, err := openHistory(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("open history: %w", err)
+	}
+	if st == nil {
+		return nil, errors.New("history is disabled by --no-history")
+	}
+	return st, nil
+}
+
+var historyRmCmd = &cobra.Command{
+	Use:   "rm ID",
+	Short: "Remove one entry",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		id, err := strconv.ParseInt(args[0], 10, 64)
+		if err != nil {
+			return errors.New("give the number of an entry, the first column of omen history")
+		}
+		st, err := openJournal(cmd)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		found, err := st.DeleteReading(cmd.Context(), id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("there is no entry %d", id)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "removed %d\n", id)
+		return err
+	},
+}
+
+var historyClearCmd = &cobra.Command{
+	Use:   "clear",
+	Short: "Remove every entry; profiles stay",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if yes, _ := cmd.Flags().GetBool("yes"); !yes {
+			in, inOK := cmd.InOrStdin().(*os.File)
+			out, outOK := cmd.OutOrStdout().(*os.File)
+			if !inOK || !outOK || !tui.Supported(in, out) {
+				return errors.New("this removes the whole history; confirm with --yes")
+			}
+			fmt.Fprint(out, "remove the whole history? this can't be undone [y/N] ")
+			// End of input is an answer too: no.
+			answer, _ := bufio.NewReader(in).ReadString('\n')
+			if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+				return errors.New("nothing removed")
+			}
+		}
+		st, err := openJournal(cmd)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		n, err := st.ClearReadings(cmd.Context())
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "removed %d\n", n)
+		return err
 	},
 }
 
@@ -111,5 +186,9 @@ func safe(s string) string {
 
 func init() {
 	historyCmd.Flags().IntP("count", "n", 20, "how many entries to show (1 to 1000)")
+	historyCmd.Flags().String("search", "", "only entries with this in the reading or its parameters, in any case")
+	historyCmd.Flags().Int64("before", 0, "only entries older than this number")
+	historyClearCmd.Flags().Bool("yes", false, "don't ask")
+	historyCmd.AddCommand(historyRmCmd, historyClearCmd)
 	rootCmd.AddCommand(historyCmd)
 }
