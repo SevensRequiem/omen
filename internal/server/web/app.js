@@ -8,34 +8,78 @@
     if (text !== undefined) e.textContent = text;
     return e;
   };
+  const button = (text, cls, onclick) => {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    b.addEventListener('click', onclick);
+    return b;
+  };
 
-  let token = '';
+  let csrf = '';
   let current = null;
-  const buttons = new Map();
-
-  const request = (path) => fetch(path, {
-    headers: token ? { Authorization: 'Bearer ' + token } : {},
-    credentials: 'omit',
-    cache: 'no-store',
-  });
+  let profiles = [];
+  const oracles = new Map();
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const lock = (msg) => {
-    token = '';
+    csrf = '';
     document.body.classList.add('locked');
+    if ($('ask').open) $('ask').close();
     $('gatemsg').textContent = msg || '';
     $('key').focus();
   };
 
-  const api = async (path) => {
-    const r = await request(path);
-    const body = await r.json().catch(() => null);
+  const send = (method, path, body) => {
+    const headers = {};
+    if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    return fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  };
+
+  const resume = async () => {
+    const r = await send('GET', '/v1/session');
+    if (!r.ok) return false;
+    csrf = (await r.json()).csrf;
+    return true;
+  };
+
+  const api = async (path, method = 'GET', body) => {
+    let r;
+    try {
+      r = await send(method, path, body);
+      if (r.status === 403 && method !== 'GET') {
+        const stale = csrf;
+        if (await resume() && csrf !== stale) r = await send(method, path, body);
+      }
+    } catch (err) {
+      throw new Error('the oracle did not answer');
+    }
+    const out = r.status === 204 ? null : await r.json().catch(() => null);
     if (r.status === 401) {
-      lock('that key was not accepted');
+      lock('the session ended. run omen open again.');
       throw new Error('the door is locked');
     }
-    if (!r.ok) throw new Error(body && body.error ? body.error : 'request failed (' + r.status + ')');
-    return body;
+    if (!r.ok) throw new Error(out && out.error ? out.error : 'request failed (' + r.status + ')');
+    return out;
   };
+
+  const ask = (question, verb) => new Promise((done) => {
+    const dlg = $('ask');
+    $('askq').textContent = question;
+    $('ask-yes').textContent = verb;
+    dlg.returnValue = '';
+    dlg.addEventListener('close', () => done(dlg.returnValue === 'yes'), { once: true });
+    dlg.showModal();
+    $('ask-no').focus();
+  });
+  $('ask-yes').addEventListener('click', () => $('ask').close('yes'));
+  $('ask-no').addEventListener('click', () => $('ask').close());
 
   const SVG = 'http://www.w3.org/2000/svg';
   const svg = (tag, attrs, text) => {
@@ -134,33 +178,29 @@
     $('text').textContent = entry.text;
     $('json').textContent = JSON.stringify(res, null, 2);
     $('reading').hidden = false;
-    $('reading').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('reading').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
   };
 
-  const loadJournal = async () => {
-    const list = $('entries');
-    try {
-      const entries = await api('/v1/history?limit=40');
-      list.replaceChildren();
-      $('journalmsg').textContent = entries.length ? '' : 'nothing cast yet.';
-      for (const e of entries) {
-        const b = el('button', 'entry');
-        b.type = 'button';
-        b.append(el('span', 'ename', e.oracle), el('span', 'dim', new Date(e.at).toLocaleString()), el('span', 'eline', e.text.split('\n')[0]));
-        b.addEventListener('click', () => show(e));
-        const li = el('li');
-        li.append(b);
-        list.append(li);
-      }
-    } catch (err) {
-      list.replaceChildren();
-      $('journalmsg').textContent = err.message;
+  const VIEWS = ['cast', 'profiles', 'journal', 'daemon'];
+  const viewName = () => {
+    const v = location.hash.slice(1);
+    return VIEWS.includes(v) ? v : 'cast';
+  };
+  const reveal = (name) => {
+    for (const v of VIEWS) $('view-' + v).hidden = v !== name;
+    for (const a of $('views').querySelectorAll('a')) {
+      if (a.dataset.view === name) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
     }
   };
+  const go = (name) => {
+    reveal(name);
+    if (viewName() !== name) location.hash = name;
+  };
 
-  const select = (o, button) => {
+  const select = (o) => {
     current = o;
-    for (const b of document.querySelectorAll('#oracles button')) b.classList.toggle('on', b === button);
+    for (const [name, x] of oracles) x.button.classList.toggle('on', name === o.name);
     $('oname').textContent = o.name;
     $('oshort').textContent = o.short + (o.record ? ' · kept in the journal' : '');
     $('err').textContent = '';
@@ -178,6 +218,9 @@
         input = el('textarea');
         input.rows = 4;
         input.placeholder = 'one per line';
+      } else if (p.name === 'profile') {
+        input = el('select');
+        offerProfiles(input);
       } else {
         input = el('input');
         input.type = 'text';
@@ -185,7 +228,6 @@
         input.spellcheck = false;
         input.autocomplete = 'off';
         if (p.name === 'tz') input.setAttribute('list', 'zones');
-        if (p.name === 'profile') input.setAttribute('list', 'profiles');
       }
       input.name = p.name;
       row.append(input, el('span', 'hint', p.usage));
@@ -193,11 +235,26 @@
     }
   };
 
-  $('cast').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    if (!current) return;
+  const offerProfiles = (input) => {
+    const chosen = input.value;
+    const fallback = profiles.find((p) => p.default);
+    input.replaceChildren(new Option(fallback ? 'no one named (' + fallback.name + ' if no date)' : 'no one named', ''),
+      ...profiles.map((p) => new Option(p.label ? p.name + ' · ' + p.label : p.name, p.name)));
+    input.value = profiles.some((p) => p.name === chosen) ? chosen : '';
+  };
+
+  const fill = (params) => {
+    for (const input of $('fields').querySelectorAll('input, textarea, select')) {
+      const values = Object.hasOwn(params, input.name) ? params[input.name] : [];
+      if (input.type === 'checkbox') input.checked = values[0] === 'true';
+      else if (input.tagName === 'TEXTAREA') input.value = values.join('\n');
+      else input.value = values[0] || '';
+    }
+  };
+
+  const gather = () => {
     const q = new URLSearchParams();
-    for (const input of $('fields').querySelectorAll('input, textarea')) {
+    for (const input of $('fields').querySelectorAll('input, textarea, select')) {
       if (input.type === 'checkbox') {
         if (input.checked) q.append(input.name, 'true');
       } else if (input.tagName === 'TEXTAREA') {
@@ -206,41 +263,448 @@
         q.append(input.name, input.value.trim());
       }
     }
+    return q;
+  };
+
+  const cast = async (oracle, q) => {
     $('err').textContent = '';
     try {
-      const res = await api('/v1/cast/' + encodeURIComponent(current.name) + '?' + q);
-      show(res);
-      if (res.id !== undefined) loadJournal();
+      const res = await api('/v1/cast/' + encodeURIComponent(oracle) + '?' + q);
+      if (current && current.name === oracle) show(res);
+      if (res.id !== undefined) loadLately();
     } catch (err) {
       $('err').textContent = err.message;
     }
+  };
+
+  $('casting').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (current) cast(current.name, gather());
   });
 
-  const loadProfiles = async () => {
-    let names = [];
+  const castFor = (oracle, name) => {
+    const x = oracles.get(oracle);
+    if (!x) return;
+    select(x.o);
+    fill({ profile: [name] });
+    go('cast');
+    cast(oracle, gather());
+  };
+
+  const reopen = (e) => {
+    const x = oracles.get(e.oracle);
+    if (x) select(x.o);
+    go('cast');
+    show(e);
+  };
+
+  const again = (e) => {
+    const x = oracles.get(e.oracle);
+    if (!x) return;
+    select(x.o);
+    const params = e.params || {};
+    fill(params);
+    go('cast');
+    const q = new URLSearchParams();
+    for (const k of Object.keys(params)) for (const v of params[k]) q.append(k, v);
+    cast(e.oracle, q);
+  };
+
+  const entryButton = (e) => {
+    const b = button(undefined, 'entry', () => reopen(e));
+    b.append(el('span', 'ename', e.oracle), el('span', 'dim', new Date(e.at).toLocaleString()), el('span', 'eline', e.text.split('\n')[0]));
+    return b;
+  };
+
+  const loadLately = async () => {
     try {
-      names = await api('/v1/profiles');
+      const entries = await api('/v1/history?limit=8');
+      $('latelymsg').textContent = entries.length ? '' : 'nothing cast yet.';
+      $('recent').replaceChildren(...entries.map((e) => {
+        const li = el('li');
+        li.append(entryButton(e));
+        return li;
+      }));
     } catch (err) {
-      names = [];
-    }
-    $('profiles').replaceChildren(...names.map((n) => new Option(n)));
-    const box = $('people');
-    box.replaceChildren();
-    if (!names.length || !buttons.has('natal')) return;
-    box.append(el('h2', '', 'profiles'));
-    for (const n of names) {
-      const b = el('button', 'person', n);
-      b.type = 'button';
-      b.title = 'natal chart for ' + n;
-      b.addEventListener('click', () => {
-        const natal = buttons.get('natal');
-        select(natal.o, natal.b);
-        $('fields').querySelector('[name=profile]').value = n;
-        $('cast').requestSubmit();
-      });
-      box.append(b);
+      $('recent').replaceChildren();
+      $('latelymsg').textContent = err.message;
     }
   };
+
+  const PAGE = 40;
+  let search = 0;
+  let oldest = 0;
+
+  const journalRow = (e) => {
+    const li = el('li');
+    const acts = el('div', 'row acts');
+    const redo = button('cast again', '', () => again(e));
+    const drop = button('delete', 'danger', async () => {
+      if (!await ask('tear journal no. ' + e.id + ' (' + e.oracle + ') out of the journal?', 'delete')) return;
+      try {
+        await api('/v1/history/' + e.id, 'DELETE');
+        li.remove();
+        $('journalmsg').textContent = $('entries').children.length ? '' : 'nothing left on this page.';
+        $('j-q').focus();
+      } catch (err) {
+        fail.textContent = err.message;
+      }
+    });
+    const fail = el('p', 'err');
+    fail.setAttribute('role', 'alert');
+    redo.disabled = !oracles.has(e.oracle);
+    acts.append(redo, drop);
+    li.append(entryButton(e), acts, fail);
+    return li;
+  };
+
+  const loadJournal = async (older) => {
+    const mine = ++search;
+    const q = new URLSearchParams({ limit: PAGE });
+    if ($('j-oracle').value) q.set('oracle', $('j-oracle').value);
+    if ($('j-q').value) q.set('q', $('j-q').value);
+    if (older) q.set('before', oldest);
+    $('more').disabled = true;
+    try {
+      const entries = await api('/v1/history?' + q);
+      if (mine !== search) return;
+      if (!older) $('entries').replaceChildren();
+      $('entries').append(...entries.map(journalRow));
+      if (entries.length) oldest = entries[entries.length - 1].id;
+      $('more').hidden = entries.length < PAGE;
+      $('journalmsg').textContent = $('entries').children.length ? '' :
+        ($('j-q').value || $('j-oracle').value ? 'nothing matches.' : 'nothing cast yet.');
+    } catch (err) {
+      if (mine !== search) return;
+      if (!older) {
+        $('entries').replaceChildren();
+        $('more').hidden = true;
+      }
+      $('journalmsg').textContent = err.message;
+    }
+    $('more').disabled = false;
+  };
+
+  let typing;
+  $('j-q').addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => loadJournal(false), 250);
+  });
+  $('j-oracle').addEventListener('change', () => loadJournal(false));
+  $('more').addEventListener('click', () => loadJournal(true));
+  $('j-clear').addEventListener('click', async () => {
+    if (!await ask('burn the whole journal? every entry goes, whatever the filter shows.', 'burn it')) return;
+    try {
+      await api('/v1/history', 'DELETE');
+      await loadJournal(false);
+    } catch (err) {
+      $('journalmsg').textContent = err.message;
+    }
+  });
+
+  let editing = null;
+  let dirty = false;
+  let kept = null;
+
+  const markProfile = () => {
+    for (const b of $('folk').querySelectorAll('button')) {
+      if (editing && b.dataset.name === editing.name) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+    }
+    $('p-default').disabled = !editing || profiles.some((p) => p.name === editing.name && p.default);
+  };
+
+  const first = (params, name) => (Object.hasOwn(params, name) ? params[name][0] : '');
+
+  const edit = (p) => {
+    editing = p;
+    dirty = false;
+    $('person').reset();
+    $('matches').replaceChildren();
+    for (const id of ['formmsg', 'placemsg']) $(id).textContent = '';
+    $('personhead').textContent = p ? p.name : 'a new soul';
+    $('deeds').hidden = !p;
+    const params = p ? p.params : {};
+    $('p-name').value = p ? p.name : '';
+    for (const k of ['label', 'place', 'note']) $('p-' + k).value = p ? p[k] : '';
+    for (const k of ['lat', 'lon', 'tz', 'houses']) $('p-' + k).value = first(params, k);
+
+    const date = first(params, 'date');
+    const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d))?/.exec(date);
+    $('p-date').value = m ? m[1] : '';
+    $('p-time').value = m && m[2] ? m[2] : '';
+    $('p-unknown').checked = Boolean(m) && !m[2];
+    $('p-time').disabled = $('p-unknown').checked;
+    const plain = m && m[0] === date;
+    kept = date && !plain ? { date, day: $('p-date').value, time: $('p-time').value } : null;
+    $('p-kept').hidden = !kept;
+    $('p-kept').textContent = kept ? 'saved as ' + date + '. it stays so unless you change the date or time, which are then read in the zone below.' : '';
+    markProfile();
+  };
+
+  const mayLeave = async () => !dirty || ask('leave the unsaved changes behind?', 'discard');
+
+  const loadProfiles = async () => {
+    try {
+      profiles = await api('/v1/profile-data');
+    } catch (err) {
+      profiles = [];
+      $('folk').replaceChildren();
+      $('people').replaceChildren();
+      $('folkmsg').textContent = err.message;
+      return;
+    }
+    $('folkmsg').textContent = profiles.length ? '' : 'no one is written here yet.';
+    $('folk').replaceChildren(...profiles.map((p) => {
+      const li = el('li');
+      const b = button(undefined, 'entry', async () => {
+        if (await mayLeave()) edit(p);
+      });
+      b.dataset.name = p.name;
+      b.append(el('span', 'ename', p.name), el('span', 'chosen', p.default ? '★ default' : ''),
+        el('span', 'eline', [p.label, p.place].filter(Boolean).join(' · ') || first(p.params, 'date')));
+      li.append(b);
+      return li;
+    }));
+    const box = $('people');
+    box.replaceChildren();
+    if (profiles.length && oracles.has('natal')) {
+      box.append(el('h2', '', 'profiles'));
+      for (const p of profiles) {
+        const b = button(p.name, 'person', () => castFor('natal', p.name));
+        b.title = 'natal chart for ' + p.name;
+        box.append(b);
+      }
+    }
+    const picker = $('fields').querySelector('select[name=profile]');
+    if (picker) offerProfiles(picker);
+    markProfile();
+  };
+
+  const written = () => {
+    const params = {};
+    const put = (k, v) => {
+      if (v) params[k] = [v];
+    };
+    const day = $('p-date').value;
+    const time = $('p-unknown').checked ? '' : $('p-time').value;
+    if (kept && day === kept.day && time === kept.time) put('date', kept.date);
+    else put('date', time ? day + ' ' + time : day);
+    for (const k of ['lat', 'lon', 'tz', 'houses']) put(k, $('p-' + k).value.trim());
+    return {
+      name: $('p-name').value,
+      label: $('p-label').value.trim(),
+      place: $('p-place').value.trim(),
+      note: $('p-note').value.replace(/\r\n?/g, '\n'),
+      params,
+    };
+  };
+
+  const profilePath = (name) => '/v1/profiles/' + encodeURIComponent(name);
+
+  $('person').addEventListener('input', () => {
+    dirty = true;
+  });
+  $('p-unknown').addEventListener('change', () => {
+    $('p-time').disabled = $('p-unknown').checked;
+  });
+
+  $('person').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    $('formmsg').textContent = '';
+    if (!$('p-unknown').checked && !$('p-time').value) {
+      $('formmsg').textContent = 'give the time of birth, or tick time unknown.';
+      $('p-time').focus();
+      return;
+    }
+    const p = written();
+    try {
+      const saved = editing ? await api(profilePath(editing.name), 'PUT', p) : await api('/v1/profiles', 'POST', p);
+      edit(saved);
+      await loadProfiles();
+      $('formmsg').textContent = 'written down.';
+    } catch (err) {
+      $('formmsg').textContent = err.message;
+    }
+  });
+
+  $('fresh').addEventListener('click', async () => {
+    if (!await mayLeave()) return;
+    edit(null);
+    $('p-name').focus();
+  });
+  $('p-copy').addEventListener('click', () => {
+    const name = (editing.name.slice(0, 27) + '-copy');
+    editing = null;
+    dirty = true;
+    $('p-name').value = name;
+    $('personhead').textContent = 'a new soul';
+    $('deeds').hidden = true;
+    $('formmsg').textContent = 'a copy. save it to keep it.';
+    markProfile();
+    $('p-name').focus();
+  });
+  $('p-natal').addEventListener('click', () => castFor('natal', editing.name));
+  $('p-transits').addEventListener('click', () => castFor('transits', editing.name));
+  $('p-default').addEventListener('click', async () => {
+    $('formmsg').textContent = '';
+    try {
+      await api('/v1/default-profile', 'PUT', { name: editing.name });
+      await loadProfiles();
+      $('formmsg').textContent = editing.name + ' is the default now.';
+    } catch (err) {
+      $('formmsg').textContent = err.message;
+    }
+  });
+  $('p-delete').addEventListener('click', async () => {
+    const { name } = editing;
+    if (!await ask('strike ' + name + ' from the book? their birth data goes with them.', 'delete')) return;
+    try {
+      await api(profilePath(name), 'DELETE');
+      edit(null);
+      await loadProfiles();
+      $('p-name').focus();
+    } catch (err) {
+      $('formmsg').textContent = err.message;
+    }
+  });
+
+  let lookup = 0;
+  let hunting;
+  const pickPlace = (p) => {
+    lookup++;
+    $('p-place').value = p.label;
+    $('p-lat').value = p.lat;
+    $('p-lon').value = p.lon;
+    $('p-tz').value = p.tz;
+    $('matches').replaceChildren();
+    $('placemsg').textContent = p.label + ': ' + p.lat + ', ' + p.lon + ', ' + p.tz;
+    dirty = true;
+    $('p-place').focus();
+  };
+
+  const findPlaces = async () => {
+    const mine = ++lookup;
+    const q = $('p-place').value.trim();
+    let found = [];
+    let msg = '';
+    if (q) {
+      try {
+        found = await api('/v1/places?' + new URLSearchParams({ q }));
+        msg = found.length ? '' : 'no such place in the atlas. coordinates can be typed below.';
+      } catch (err) {
+        msg = err.message;
+      }
+    }
+    if (mine !== lookup) return;
+    $('placemsg').textContent = msg;
+    $('matches').replaceChildren(...found.map((p) => {
+      const li = el('li');
+      const b = button(undefined, 'place', () => pickPlace(p));
+      b.append(el('span', '', p.label), el('span', 'dim', p.tz));
+      li.append(b);
+      return li;
+    }));
+  };
+
+  $('p-place').addEventListener('input', () => {
+    lookup++;
+    clearTimeout(hunting);
+    hunting = setTimeout(findPlaces, 200);
+  });
+  const walk = (ev) => {
+    const list = [...$('matches').querySelectorAll('button')];
+    const at = list.indexOf(ev.target);
+    if (ev.key === 'ArrowDown' && list.length) {
+      list[Math.min(at + 1, list.length - 1)].focus();
+    } else if (ev.key === 'ArrowUp' && at >= 0) {
+      (at ? list[at - 1] : $('p-place')).focus();
+    } else if (ev.key === 'Escape') {
+      lookup++;
+      $('matches').replaceChildren();
+      $('p-place').focus();
+    } else if (ev.key === 'Enter' && at < 0 && list.length) {
+      list[0].click();
+    } else {
+      return;
+    }
+    ev.preventDefault();
+  };
+  $('p-place').addEventListener('keydown', walk);
+  $('matches').addEventListener('keydown', walk);
+
+  let exported = '';
+  $('export').addEventListener('click', async () => {
+    $('folkmsg').textContent = '';
+    try {
+      const data = await api('/v1/profile-data');
+      URL.revokeObjectURL(exported);
+      exported = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' }));
+      const a = el('a');
+      a.href = exported;
+      a.download = 'omen-profiles.json';
+      a.click();
+    } catch (err) {
+      $('folkmsg').textContent = err.message;
+    }
+  });
+
+  $('import').addEventListener('click', async () => {
+    const msg = $('importmsg');
+    const file = $('file').files[0];
+    msg.textContent = '';
+    if (!file) {
+      msg.textContent = 'choose a file first.';
+      return;
+    }
+    if (file.size > 1 << 20) {
+      msg.textContent = 'that file is larger than 1 MiB.';
+      return;
+    }
+    let list;
+    try {
+      list = JSON.parse(await file.text());
+    } catch (err) {
+      list = null;
+    }
+    if (!Array.isArray(list)) {
+      msg.textContent = 'that is not a profile export.';
+      return;
+    }
+    try {
+      await api('/v1/profile-data', 'POST', { profiles: list, replace: $('replace').checked });
+      $('file').value = '';
+      await loadProfiles();
+      if (editing && !dirty) edit(profiles.find((p) => p.name === editing.name) || null);
+      msg.textContent = list.length + (list.length === 1 ? ' profile' : ' profiles') + ' written in.';
+    } catch (err) {
+      msg.textContent = err.message;
+    }
+  });
+
+  const knock = async () => {
+    $('d-addr').textContent = location.host;
+    $('d-state').textContent = 'listening…';
+    try {
+      const r = await send('GET', '/healthz');
+      if (!r.ok) throw new Error('status ' + r.status);
+      const h = await r.json();
+      $('d-state').textContent = h.status === 'ok' ? 'awake' : h.status;
+      $('d-version').textContent = h.version;
+    } catch (err) {
+      $('d-state').textContent = 'not answering';
+      $('d-version').textContent = '';
+    }
+  };
+  $('knock').addEventListener('click', knock);
+  $('logout').addEventListener('click', async () => {
+    try {
+      await api('/v1/session', 'DELETE');
+      location.replace(location.pathname);
+    } catch (err) {
+      $('daemonmsg').textContent = err.message;
+    }
+  });
 
   const moonline = async () => {
     try {
@@ -251,55 +715,97 @@
     }
   };
 
+  const enter = () => {
+    if (document.body.classList.contains('locked')) return;
+    const view = viewName();
+    reveal(view);
+    if (view === 'cast') loadLately();
+    else if (view === 'journal') loadJournal(false);
+    else if (view === 'daemon') knock();
+    else loadProfiles();
+  };
+
+  const unlock = () => {
+    document.body.classList.remove('locked');
+    $('gatemsg').textContent = '';
+    moonline();
+    if (viewName() !== 'profiles') loadProfiles();
+    enter();
+  };
+
+  const login = async (secret) => {
+    const r = await send('POST', '/v1/session', secret);
+    if (!r.ok) return false;
+    csrf = (await r.json()).csrf;
+    return true;
+  };
+
+  const takeCode = () => {
+    if (!location.hash.startsWith('#code=')) return '';
+    const code = location.hash.slice('#code='.length);
+    history.replaceState(null, '', location.pathname);
+    return code;
+  };
+
+  const arrive = async (code) => {
+    try {
+      if ((code && await login({ code })) || await resume()) unlock();
+      else lock(code ? 'that link has expired. run omen open again.' : '');
+    } catch (err) {
+      lock('the oracle did not answer');
+    }
+  };
+
   $('gate').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    token = $('key').value.trim();
+    const token = $('key').value.trim();
     $('gatemsg').textContent = '';
-    let status;
     try {
-      status = (await request('/v1/history?limit=1')).status;
+      if (!await login({ token })) {
+        lock('that key was not accepted');
+        return;
+      }
     } catch (err) {
       lock('the oracle did not answer');
       return;
     }
-    if (status === 401 || status === 403) {
-      lock('that key was not accepted');
-      return;
-    }
     $('key').value = '';
-    document.body.classList.remove('locked');
-    loadJournal();
-    moonline();
-    loadProfiles();
+    unlock();
   });
 
-  const start = async () => {
+  addEventListener('hashchange', () => {
+    const code = takeCode();
+    if (code) arrive(code);
+    else enter();
+  });
+
+  const start = async (code) => {
     const nav = $('oracles');
     let list;
     try {
-      const r = await request('/v1/');
+      const r = await send('GET', '/v1/');
       if (!r.ok) throw new Error('status ' + r.status);
       list = await r.json();
     } catch (err) {
       $('gatemsg').textContent = 'the oracle did not answer';
       return;
     }
-    for (const [title, kept] of [['castings', true], ['sky and tools', false]]) {
+    for (const [title, records] of [['castings', true], ['sky and tools', false]]) {
       nav.append(el('h2', '', title));
-      for (const o of list.filter((x) => x.record === kept)) {
-        const b = el('button', '', o.name);
-        b.type = 'button';
+      for (const o of list.filter((x) => x.record === records)) {
+        const b = button(o.name, '', () => select(o));
         b.title = o.short;
-        b.addEventListener('click', () => select(o, b));
         nav.append(b);
-        buttons.set(o.name, { o, b });
-        if (!current) select(o, b);
+        oracles.set(o.name, { o, button: b });
+        if (!current) select(o);
+        if (records) $('j-oracle').append(new Option(o.name));
       }
     }
     if (typeof Intl.supportedValuesOf === 'function') {
       for (const z of Intl.supportedValuesOf('timeZone')) $('zones').append(new Option(z));
     }
-    $('key').focus();
+    edit(null);
+    await arrive(code);
   };
 
   const pick = $('themepick');
@@ -316,7 +822,7 @@
   const bg = $('bg');
   const ctx = bg.getContext('2d');
   let stars = [];
-  let moving = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let moving = !calm;
   let last = 0;
   let windowStart = 0;
   let frames = 0;
@@ -369,5 +875,5 @@
   });
   sow();
   if (moving) requestAnimationFrame(frame);
-  start();
+  start(takeCode());
 })();
