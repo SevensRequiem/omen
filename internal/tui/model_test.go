@@ -32,7 +32,9 @@ func TestParseKeys(t *testing.T) {
 		{"lone escape", "\x1b", []key{{code: keyEsc}}},
 		{"escape then text", "\x1bq", []key{{code: keyEsc}, {code: keyRune, r: 'q'}}},
 		{"enter, tab, backspace, ctrl-c", "\r\n\t\x7f\x08\x03", []key{{code: keyEnter}, {code: keyEnter}, {code: keyTab}, {code: keyBackspace}, {code: keyBackspace}, {code: keyCtrlC}}},
-		{"unknown sequences are dropped", "\x1b[1;5Ca\x1b[200~b\x1b[201~", r("ab")},
+		{"unknown sequences are dropped", "\x1b[1;5Ca\x1b[3~b", r("ab")},
+		{"paste is one key of text", "\x1b[200~q\r\ny\rz\t\x07\x1b[201~", []key{{code: keyPaste, s: "q\ny\nz "}}},
+		{"a broken sequence ends where it breaks", "\x1b[1\ra", append([]key{{code: keyEnter}}, r("a")...)},
 		{"control bytes are dropped", "a\x00\x07\x1ab", r("ab")},
 		{"cut-off sequence", "a\x1b[1;", r("a")},
 		{"invalid utf-8", "a\xff\xfeb", r("ab")},
@@ -41,6 +43,117 @@ func TestParseKeys(t *testing.T) {
 	for _, c := range cases {
 		if got := parseKeys([]byte(c.in)); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func parseKeys(b []byte) []key {
+	var d decoder
+	return append(d.feed(b), d.flush()...)
+}
+
+// Where the reads happen to end must not change what was typed.
+func TestDecoder_SplitAnywhere(t *testing.T) {
+	const in = "aé☽\x1b[A\x1bOB\x1b[5~\x1b[200~é\r\nq\x1b[201\x1b[201~z\x1b"
+	want := parseKeys([]byte(in))
+	for i := range len(in) + 1 {
+		for j := i; j <= len(in); j++ {
+			var d decoder
+			got := append(d.feed([]byte(in[:i])), d.feed([]byte(in[i:j]))...)
+			got = append(append(got, d.feed([]byte(in[j:]))...), d.flush()...)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("split at %d and %d: %v, want %v", i, j, got, want)
+			}
+		}
+	}
+}
+
+func TestDecoder_APasteWithoutAnEndCanBeLeft(t *testing.T) {
+	var d decoder
+	d.feed([]byte("\x1b[200~" + strings.Repeat("a", 2*maxPaste)))
+	if len(d.paste) != maxPaste || d.waiting() {
+		t.Fatalf("%d bytes held", len(d.paste))
+	}
+	if got := d.feed([]byte{3}); !reflect.DeepEqual(got, []key{{code: keyCtrlC}}) || d.pasting {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestModel_PasteIsOnlyText(t *testing.T) {
+	s := fakeStore()
+	m := testModel(s)
+	paste := func(v string) bool { return m.feed("\x1b[200~" + v + "\x1b[201~") }
+	m.feed("2")
+	if paste("nq") || m.prof.form != nil {
+		t.Fatal("a paste ran a command")
+	}
+	m.feed("d")
+	if paste("y"); m.confirm == nil || len(s.writes) != 0 {
+		t.Fatal("a paste answered a question")
+	}
+	m.feed("nn" + strings.Repeat("\t", fieldNote))
+	paste("first\rborn at home\r")
+	if f := m.prof.form; f.focus != fieldNote || f.vals[fieldNote] != "first\nborn at home\n" || len(s.writes) != 0 {
+		t.Fatalf("note %q, focus %d", f.vals[fieldNote], f.focus)
+	}
+	m.feed("\x1b[Z\x1b[Z\x1b[Z\x1b[Z\x1b[Z\x1b[Z\x1b[Z\x1b[Z")
+	paste(strings.Repeat("é", 40) + "\n")
+	if got := m.prof.form.vals[fieldLabel]; got != strings.Repeat("é", 32) {
+		t.Fatalf("label %q", got)
+	}
+}
+
+func TestModel_ATypedOverPlaceWarns(t *testing.T) {
+	p := history.Profile{Name: "a", Place: "Chicago, IL, US", Params: url.Values{"lat": {"41.85"}, "lon": {"-87.65"}}}
+	m := testModel(fakeStore())
+	m.prof.form, m.tab = newForm(p, "a"), tabProfiles
+	m.prof.form.focus = fieldPlace
+	const warning = "still those of Chicago"
+	if strings.Contains(m.screen(), warning) {
+		t.Fatal("warned before any change")
+	}
+	m.feed("x\t")
+	if !strings.Contains(m.screen(), warning) {
+		t.Fatalf("no warning:\n%s", m.screen())
+	}
+	m.feed("\x7f")
+	if strings.Contains(m.screen(), warning) {
+		t.Fatal("warned after the coordinates changed")
+	}
+}
+
+func TestModel_EnterWaitsForTheSearch(t *testing.T) {
+	m := testModel(fakeStore())
+	m.feed("2n\t\t\t\t")
+	for _, k := range parseKeys([]byte("paris\r")) {
+		m.press(k)
+	}
+	if m.prof.form.focus != fieldPlace {
+		t.Fatalf("focus %d", m.prof.form.focus)
+	}
+	settle(m)
+	if !m.prof.form.open() {
+		t.Fatal("no list to choose from")
+	}
+}
+
+func TestModel_QuitWaitsForAnInstall(t *testing.T) {
+	env := fakeStore().env()
+	env.Install = func(context.Context, io.Writer) error { return nil }
+	for _, quit := range []string{"q", "\x03"} {
+		m := newModel(env, false)
+		settle(m)
+		for _, k := range parseKeys([]byte("iy" + quit)) {
+			if m.press(k) {
+				t.Fatalf("%q quit during the install", quit)
+			}
+		}
+		if !m.leaving {
+			t.Fatalf("%q was forgotten", quit)
+		}
+		settle(m)
+		if m.installing || !m.leave() {
+			t.Fatal("still waiting")
 		}
 	}
 }

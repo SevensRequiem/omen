@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/SevensRequiem/omen/internal/history"
@@ -60,9 +61,14 @@ func fillPlace(v url.Values, text string) (string, error) {
 				fmt.Fprintf(&b, "  and %d more\n", len(found)-i)
 				break
 			}
-			fmt.Fprintf(&b, "  %s  (%s, %s)\n", p, p.Lat, p.Lon)
+			fmt.Fprintf(&b, "  %s  (%s, %s, %s)\n", p, p.Lat, p.Lon, p.TZ)
 		}
-		b.WriteString("add the region or country code, or give --lat, --lon and --tz")
+		// Cities that share a name, region and country can't be narrowed by a code.
+		if slices.ContainsFunc(found, func(p places.Place) bool { return p.String() != found[0].String() }) {
+			b.WriteString("add the region or country code, or give --lat, --lon and --tz")
+		} else {
+			b.WriteString("give --lat, --lon and --tz of the one you mean")
+		}
 		return "", errors.New(b.String())
 	}
 	p := found[0]

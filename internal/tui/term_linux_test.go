@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,6 +97,64 @@ func TestRun_OnAPTY(t *testing.T) {
 	after, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
 	if err != nil || *after != *before {
 		t.Errorf("terminal settings were not restored: %v", err)
+	}
+}
+
+// A signal during an install is held until it ends, and its report survives
+// the alternate screen.
+func TestRun_SignalWaitsForTheInstall(t *testing.T) {
+	master, slave := openPTY(t)
+	screen := make(chan string)
+	go func() {
+		var all []byte
+		buf := make([]byte, 4096)
+		for {
+			n, err := master.Read(buf)
+			all = append(all, buf[:n]...)
+			if err != nil || strings.Contains(string(all), "the daemon is installed\r\n") {
+				screen <- string(all)
+				return
+			}
+		}
+	}()
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(slave, slave, Env{Install: func(context.Context, io.Writer) error {
+			close(started)
+			<-release
+			return nil
+		}})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := master.WriteString("iy"); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("left during the install: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not leave after the install")
+	}
+	select {
+	case out := <-screen:
+		if !strings.Contains(out[strings.LastIndex(out, "\x1b[?1049l"):], "the daemon is installed") {
+			t.Error("the report was not left on the screen")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no report")
 	}
 }
 
