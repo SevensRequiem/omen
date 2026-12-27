@@ -1,14 +1,18 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"runtime/debug"
+	"strings"
 
 	"github.com/SevensRequiem/omen/internal/history"
 	"github.com/SevensRequiem/omen/internal/oracle"
+	"github.com/SevensRequiem/omen/internal/places"
 	"github.com/SevensRequiem/omen/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -71,21 +75,91 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	if !inOK || !outOK || !tui.Supported(in, out) {
 		return cmd.Help()
 	}
-	var profiles []string
-	if st, err := openHistory(cmd); err == nil && st != nil {
-		saved, _ := st.Profiles(cmd.Context())
-		_ = st.Close()
-		for _, p := range saved {
-			profiles = append(profiles, p.Name)
-		}
+	return tui.Run(in, out, tuiEnv(cmd))
+}
+
+// tuiEnv leaves the daemon functions nil, which hides the status line and keys.
+func tuiEnv(cmd *cobra.Command) tui.Env {
+	// A warning printed to stderr would land in the middle of the screen. The
+	// interface casts one at a time, so one buffer serves.
+	var warnings bytes.Buffer
+	cmd.SetErr(&warnings)
+	env := tui.Env{
+		Places: places.Search,
+		Cast: func(o oracle.Oracle, v url.Values) (string, error) {
+			warnings.Reset()
+			env, err := cast(cmd, o, v)
+			if err != nil {
+				return "", err
+			}
+			if warnings.Len() > 0 {
+				return env.Result.Text() + "\n\n" + strings.TrimSpace(warnings.String()), nil
+			}
+			return env.Result.Text(), nil
+		},
 	}
-	return tui.Run(in, out, func(o oracle.Oracle, v url.Values) (string, error) {
-		env, err := cast(cmd, o, v)
-		if err != nil {
-			return "", err
-		}
-		return env.Result.Text(), nil
-	}, profiles)
+	if off, _ := cmd.Flags().GetBool("no-history"); off {
+		return env
+	}
+	env.Profiles = func(ctx context.Context) (out []history.Profile, err error) {
+		err = withStore(cmd, func(st *history.Store) error {
+			out, err = st.Profiles(ctx)
+			return err
+		})
+		return out, err
+	}
+	env.CreateProfile = func(ctx context.Context, p history.Profile) error {
+		return withStore(cmd, func(st *history.Store) error { return st.CreateProfile(ctx, p) })
+	}
+	env.UpdateProfile = func(ctx context.Context, oldName string, p history.Profile) error {
+		return withStore(cmd, func(st *history.Store) error { return st.UpdateProfile(ctx, oldName, p) })
+	}
+	env.CopyProfile = func(ctx context.Context, from, to string) error {
+		return withStore(cmd, func(st *history.Store) error { return st.CopyProfile(ctx, from, to) })
+	}
+	env.DeleteProfile = func(ctx context.Context, name string) (found bool, err error) {
+		err = withStore(cmd, func(st *history.Store) error {
+			found, err = st.DeleteProfile(ctx, name)
+			return err
+		})
+		return found, err
+	}
+	env.SetDefaultProfile = func(ctx context.Context, name string) error {
+		return withStore(cmd, func(st *history.Store) error { return st.SetDefaultProfile(ctx, name) })
+	}
+	env.Readings = func(ctx context.Context, q history.Query) (out []history.Entry, err error) {
+		err = withStore(cmd, func(st *history.Store) error {
+			out, err = st.List(ctx, q)
+			return err
+		})
+		return out, err
+	}
+	env.DeleteReading = func(ctx context.Context, id int64) (found bool, err error) {
+		err = withStore(cmd, func(st *history.Store) error {
+			found, err = st.DeleteReading(ctx, id)
+			return err
+		})
+		return found, err
+	}
+	env.ClearReadings = func(ctx context.Context) (n int64, err error) {
+		err = withStore(cmd, func(st *history.Store) error {
+			n, err = st.ClearReadings(ctx)
+			return err
+		})
+		return n, err
+	}
+	return env
+}
+
+// withStore opens the database for one operation, as each CLI command does, so
+// a change made elsewhere is always seen.
+func withStore(cmd *cobra.Command, fn func(*history.Store) error) error {
+	st, err := openJournal(cmd)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return fn(st)
 }
 
 func oracleCmd(o oracle.Oracle) *cobra.Command {

@@ -65,9 +65,9 @@ func TestRun_OnAPTY(t *testing.T) {
 	}()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(slave, slave, func(o oracle.Oracle, v url.Values) (string, error) {
+		done <- Run(slave, slave, Env{Cast: func(o oracle.Oracle, v url.Values) (string, error) {
 			return "cast " + o.Name + " " + v.Encode(), nil
-		}, nil)
+		}})
 	}()
 	first := oracle.All()[0].Name
 	for _, keys := range []string{"\r", "q"} {
