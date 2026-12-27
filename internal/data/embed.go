@@ -1,7 +1,10 @@
 package data
 
 import (
+	"bytes"
+	"compress/gzip"
 	_ "embed"
+	"io"
 	"strings"
 	"sync"
 )
@@ -17,6 +20,24 @@ var voidRaw string
 
 //go:embed lexicon.txt
 var lexiconRaw string
+
+//go:embed cities.tsv.gz
+var citiesGz []byte
+
+// Cities is GeoNames data, one city to a line in descending order of
+// population: name, ASCII name (empty when the same), region, ISO country,
+// latitude, longitude and IANA time zone, separated by tabs.
+var Cities = sync.OnceValue(func() string {
+	zr, err := gzip.NewReader(bytes.NewReader(citiesGz))
+	if err != nil {
+		panic(err)
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+})
 
 func lines(raw string) []string {
 	var out []string
