@@ -21,3 +21,5 @@ ALTER TABLE profiles ADD COLUMN place TEXT NOT NULL DEFAULT '';
 ALTER TABLE profiles ADD COLUMN note TEXT NOT NULL DEFAULT '';
 -- Unversioned files kept the choice after its profile was removed.
 DELETE FROM settings WHERE key = 'default_profile' AND value NOT IN (SELECT name FROM profiles);
+-- An unversioned file may hold deleted rows in free space; Open rebuilds it.
+INSERT OR REPLACE INTO settings (key, value) VALUES ('vacuum', '');

@@ -207,28 +207,55 @@ func (s *Store) CreateProfile(ctx context.Context, p Profile) error {
 
 // SetProfile saves a profile, replacing any there under its name.
 func (s *Store) SetProfile(ctx context.Context, p Profile) error {
-	return s.write(ctx, func(tx *sql.Tx) error { return putProfile(ctx, tx, p, true) })
+	if err := s.write(ctx, func(tx *sql.Tx) error { return putProfile(ctx, tx, p, true) }); err != nil {
+		return err
+	}
+	s.scrub(ctx)
+	return nil
 }
 
 // UpdateProfile replaces the profile oldName with p, which may have another
 // name. A renamed default stays the default.
 func (s *Store) UpdateProfile(ctx context.Context, oldName string, p Profile) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM profiles WHERE name = ?`, oldName)
+	if err := s.write(ctx, func(tx *sql.Tx) error { return replaceProfile(ctx, tx, oldName, p) }); err != nil {
+		return err
+	}
+	s.scrub(ctx)
+	return nil
+}
+
+// RenameProfile reads and writes in one transaction, so an edit made meanwhile
+// is not undone. A renamed default stays the default.
+func (s *Store) RenameProfile(ctx context.Context, from, to string) error {
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		p, err := scanProfile(tx.QueryRowContext(ctx, selectProfiles+`WHERE name = ?`, from))
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return ErrNoProfile
-		}
-		if err := putProfile(ctx, tx, p, false); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = 'default_profile' AND value = ?`, p.Name, oldName)
+		p.Name = to
+		return replaceProfile(ctx, tx, from, p)
+	}); err != nil {
 		return err
-	})
+	}
+	s.scrub(ctx)
+	return nil
+}
+
+func replaceProfile(ctx context.Context, tx *sql.Tx, oldName string, p Profile) error {
+	res, err := tx.ExecContext(ctx, `DELETE FROM profiles WHERE name = ?`, oldName)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNoProfile
+	}
+	if err := putProfile(ctx, tx, p, false); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = 'default_profile' AND value = ?`, p.Name, oldName)
+	return err
 }
 
 // CopyProfile saves a new profile named to with everything from holds. The
@@ -295,7 +322,7 @@ func (s *Store) ImportProfiles(ctx context.Context, ps []Profile, replace bool) 
 			return fmt.Errorf("%.40q: %w", p.Name, err)
 		}
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
+	err := s.write(ctx, func(tx *sql.Tx) error {
 		for _, p := range ps {
 			if err := putProfile(ctx, tx, p, replace); err != nil {
 				return err
@@ -306,6 +333,10 @@ func (s *Store) ImportProfiles(ctx context.Context, ps []Profile, replace bool) 
 		}
 		return setDefault(ctx, tx, def)
 	})
+	if err == nil && replace {
+		s.scrub(ctx)
+	}
+	return err
 }
 
 // ApplyProfile fills v from a saved profile, for the parameters o declares

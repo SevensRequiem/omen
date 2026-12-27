@@ -221,15 +221,10 @@ var profileRenameCmd = &cobra.Command{
 	Short: "Rename a profile, which stays the default if it was",
 	Args:  cobra.ExactArgs(2),
 	RunE: withProfiles(func(cmd *cobra.Command, args []string, st *history.Store) error {
-		p, err := st.Profile(cmd.Context(), args[0])
-		if err != nil {
+		if err := st.RenameProfile(cmd.Context(), args[0], args[1]); err != nil {
 			return err
 		}
-		p.Name = args[1]
-		if err := st.UpdateProfile(cmd.Context(), args[0], p); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is now %s\n", args[0], args[1])
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is now %s\n", args[0], args[1])
 		return err
 	}),
 }

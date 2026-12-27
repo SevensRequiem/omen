@@ -181,23 +181,118 @@ func TestDeletedDataIsGoneFromDisk(t *testing.T) {
 	if _, err := s.DeleteProfile(ctx, "me"); err != nil {
 		t.Fatal(err)
 	}
-	onDisk := func(secret string) bool {
-		t.Helper()
-		found := false
-		for _, p := range []string{path, path + "-wal"} {
-			raw, err := os.ReadFile(p)
-			if err != nil {
+	one, note, two := onDisk(t, path, "SECRETONE"), onDisk(t, path, "SECRETNOTE"), onDisk(t, path, "SECRETTWO")
+	if one || note || !two {
+		t.Errorf("on disk: deleted reading %v, deleted profile %v, kept reading %v", one, note, two)
+	}
+	if n, err := s.ClearReadings(ctx); n != 1 || err != nil || onDisk(t, path, "SECRETTWO") {
+		t.Errorf("clear: %d, %v, still on disk %v", n, err, onDisk(t, path, "SECRETTWO"))
+	}
+}
+
+// onDisk looks in the database and its write-ahead log.
+func onDisk(t *testing.T, path, secret string) bool {
+	t.Helper()
+	found := false
+	for _, p := range []string{path, path + "-wal"} {
+		raw, err := os.ReadFile(p)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		found = found || bytes.Contains(raw, []byte(secret))
+	}
+	return found
+}
+
+func TestUpgradePurgesDeletedData(t *testing.T) {
+	path := v0(t)
+	rawDB(t, path, `PRAGMA secure_delete = 0;
+		INSERT INTO readings (at, oracle, params, result, text) VALUES ('2020-01-01T00:00:00Z', 'flip', '{}', '{}', 'SECRETOLD');
+		DELETE FROM readings WHERE text = 'SECRETOLD'`)
+	if !onDisk(t, path, "SECRETOLD") {
+		t.Fatal("the fixture kept nothing to purge")
+	}
+	// A reader blocks the rebuild, so the first Open must leave it due.
+	reader, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM readings`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []bool{true, false} {
+		if !blocked {
+			if err := tx.Rollback(); err != nil {
 				t.Fatal(err)
 			}
-			found = found || bytes.Contains(raw, []byte(secret))
 		}
-		return found
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pending bool
+		if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'vacuum')`).Scan(&pending); err != nil || pending != blocked {
+			t.Errorf("pending = %v with blocked = %v, %v", pending, blocked, err)
+		}
+		if !blocked && onDisk(t, path, "SECRETOLD") {
+			t.Error("deleted text survived the upgrade")
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if onDisk("SECRETONE") || onDisk("SECRETNOTE") || !onDisk("SECRETTWO") {
-		t.Errorf("on disk: deleted reading %v, deleted profile %v, kept reading %v", onDisk("SECRETONE"), onDisk("SECRETNOTE"), onDisk("SECRETTWO"))
+}
+
+// A second Store stands in for the daemon: with it open the log outlives a CLI command.
+func TestReplacedDataLeavesTheLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "h.db")
+	var s *Store
+	for range 2 {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		s = st
 	}
-	if n, err := s.ClearReadings(ctx); n != 1 || err != nil || onDisk("SECRETTWO") {
-		t.Errorf("clear: %d, %v, still on disk %v", n, err, onDisk("SECRETTWO"))
+	ctx := context.Background()
+	old := maxRows
+	maxRows = 1
+	defer func() { maxRows = old }()
+	birth := func(name, note string) Profile {
+		return Profile{Name: name, Note: note, Params: url.Values{"date": {"1990-05-17"}}}
+	}
+	set := func(name, note string) error { return s.SetProfile(ctx, birth(name, note)) }
+	add := func(text string) error {
+		_, err := s.Add(ctx, env("flip", text))
+		return err
+	}
+	for _, c := range []struct {
+		secret        string
+		seed, discard func() error
+	}{
+		{"SECRETSET", func() error { return set("a", "SECRETSET") }, func() error { return set("a", "") }},
+		{"SECRETUPDATE", func() error { return set("b", "SECRETUPDATE") },
+			func() error { return s.UpdateProfile(ctx, "b", birth("b", "")) }},
+		{"SECRETIMPORT", func() error { return set("c", "SECRETIMPORT") },
+			func() error { return s.ImportProfiles(ctx, []Profile{birth("c", "")}, true) }},
+		{"SECRETTRIM", func() error { return add("SECRETTRIM") }, func() error { return add("heads") }},
+	} {
+		if err := c.seed(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.discard(); err != nil {
+			t.Fatal(err)
+		}
+		if onDisk(t, path, c.secret) {
+			t.Errorf("%s is still on disk", c.secret)
+		}
 	}
 }
 

@@ -97,6 +97,11 @@ type reading struct {
 	codes []string
 }
 
+// codes splits region and country codes, which may be written "d.c.".
+func codes(s string) []string {
+	return strings.Fields(fold(strings.ReplaceAll(s, ".", "")))
+}
+
 // readings returns none for a query with no name in it.
 func readings(q string) []reading {
 	if len(q) > maxQueryBytes {
@@ -106,7 +111,7 @@ func readings(q string) []reading {
 		if before = fold(before); before == "" {
 			return nil
 		}
-		return []reading{{" " + before, strings.Fields(fold(after))}}
+		return []reading{{" " + before, codes(after)}}
 	}
 	words := strings.Fields(fold(q))
 	if len(words) == 0 {
@@ -117,6 +122,15 @@ func readings(q string) []reading {
 	// end on a word, or "new de" on its way to New Delhi finds Newark in Delaware.
 	for n := 1; n <= 2 && n < len(words); n++ {
 		out = append(out, reading{" " + strings.Join(words[:len(words)-n], " ") + " ", words[len(words)-n:]})
+	}
+	// fold splits "d.c." in two, so a dotted code is also read from the words as
+	// typed. Only the tail loses its stops: "st. louis" needs them as spaces.
+	typed := strings.Fields(q)
+	for n := 1; n <= 2 && n < len(typed); n++ {
+		name, tail := fold(strings.Join(typed[:len(typed)-n], " ")), strings.Join(typed[len(typed)-n:], " ")
+		if c := codes(tail); name != "" && len(c) > 0 && strings.Contains(tail, ".") {
+			out = append(out, reading{" " + name + " ", c})
+		}
 	}
 	return out
 }

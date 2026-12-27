@@ -86,7 +86,8 @@ func Open(path string) (*Store, error) {
 		Path:   abs,
 		RawQuery: url.Values{
 			// secure_delete zeroes what is removed: birth data and questions must not linger in free pages.
-			"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(1)"},
+			// temp_store: VACUUM copies the whole file, which must not land in a temporary one.
+			"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(1)", "temp_store(2)"},
 			// A transaction that reads before it writes can't wait out another writer unless it locks first.
 			"_txlock": {"immediate"},
 		}.Encode(),
@@ -112,10 +113,13 @@ func Open(path string) (*Store, error) {
 	// WAL is a property of the file, so one connection sets it for all. Busy
 	// means another process is in the file, most likely making the same switch;
 	// both work in either mode, and the next Open tries again.
-	var busy *sqlite.Error
-	if _, err := db.Exec(`PRAGMA journal_mode(WAL)`); err != nil && (!errors.As(err, &busy) || busy.Code()&0xff != sqlite3.SQLITE_BUSY) {
+	if _, err := db.Exec(`PRAGMA journal_mode(WAL)`); err != nil && !isBusy(err) {
 		_ = db.Close()
 		return nil, fmt.Errorf("history: %w", err)
+	}
+	if err := purge(db); err != nil && !isBusy(err) {
+		_ = db.Close()
+		return nil, fmt.Errorf("history purge: %w", err)
 	}
 	for _, p := range []string{abs, abs + "-wal", abs + "-shm"} {
 		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
@@ -178,13 +182,39 @@ func migrate(db *sql.DB) error {
 	return tx.Commit()
 }
 
+func isBusy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// purge rebuilds a file from before secure_delete, whose free space still holds
+// what was deleted back then. The migration leaves a marker that goes only once
+// the rebuild has reached the file, so a busy database is retried by a later Open.
+func purge(db *sql.DB) error {
+	var pending bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'vacuum')`).Scan(&pending); err != nil || !pending {
+		return err
+	}
+	if _, err := db.Exec(`VACUUM`); err != nil {
+		return err
+	}
+	// A blocked checkpoint is not an error, only a first column that is not 0.
+	var blocked, logged, moved int
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&blocked, &logged, &moved); err != nil || blocked != 0 {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM settings WHERE key = 'vacuum'`)
+	return err
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
-// scrub empties the write-ahead log after a deletion, since the log still
-// holds the pages as they were. The row is gone either way, so when a reader
-// is in the way a later checkpoint does it.
+// scrub empties the write-ahead log after data is deleted or replaced, since
+// the log still holds the pages as they were. The write is committed either
+// way, so a caller that has gone doesn't stop it, and when a reader is in the
+// way a later checkpoint does it.
 func (s *Store) scrub(ctx context.Context) {
-	_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	_, _ = s.db.ExecContext(context.WithoutCancel(ctx), `PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 func (s *Store) Add(ctx context.Context, env oracle.Envelope) (int64, error) {
@@ -211,12 +241,20 @@ func (s *Store) Add(ctx context.Context, env oracle.Envelope) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("history add: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM readings WHERE id <= (SELECT id FROM readings ORDER BY id DESC LIMIT 1 OFFSET ?)`, maxRows); err != nil {
+	res, err = tx.ExecContext(ctx,
+		`DELETE FROM readings WHERE id <= (SELECT id FROM readings ORDER BY id DESC LIMIT 1 OFFSET ?)`, maxRows)
+	if err != nil {
+		return 0, fmt.Errorf("history trim: %w", err)
+	}
+	trimmed, err := res.RowsAffected()
+	if err != nil {
 		return 0, fmt.Errorf("history trim: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("history add: %w", err)
+	}
+	if trimmed > 0 {
+		s.scrub(ctx)
 	}
 	return id, nil
 }

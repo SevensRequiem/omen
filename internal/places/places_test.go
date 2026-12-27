@@ -88,6 +88,9 @@ func TestBest(t *testing.T) {
 		{"bath", "Bath, ENG, GB"},
 		{"new york", "New York City, NY, US"},
 		{"paris fr", "Paris, FR"},
+		{"washington, d.c.", "Washington, DC, US"},
+		{"washington d.c.", "Washington, DC, US"},
+		{"st. louis, mo", "St. Louis, MO, US"},
 		{"nowhere at all", ""},
 		{"", ""},
 	}
