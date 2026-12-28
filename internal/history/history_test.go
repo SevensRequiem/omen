@@ -57,6 +57,22 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestKeepsMoonVoidNote(t *testing.T) {
+	s := openStore(t)
+	in := env("tarot", "The Tower")
+	in.MoonVoid = &oracle.VoidPeriod{End: time.Date(2026, 1, 2, 13, 9, 0, 0, time.UTC), Enters: "Cancer"}
+	if _, err := s.Add(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(context.Background(), env("tarot", "The Sun")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.List(context.Background(), Query{Text: "void of course", Limit: 10})
+	if err != nil || len(got) != 1 || got[0].Text != in.Text() {
+		t.Errorf("List = %+v, %v; want only %q", got, err, in.Text())
+	}
+}
+
 func TestOpenPermissions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a", "h.db")

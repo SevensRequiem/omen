@@ -45,7 +45,10 @@ type Oracle struct {
 	Variadic bool
 	// Record marks castings worth keeping in the history. Plain tools leave it off.
 	Record bool
-	Cast   func(Params) (Reading, error)
+	// Divination marks readings that answer a question, which note a
+	// void-of-course Moon.
+	Divination bool
+	Cast       func(Params) (Reading, error)
 }
 
 type Envelope struct {
@@ -53,6 +56,17 @@ type Envelope struct {
 	At     time.Time  `json:"at"`
 	Params url.Values `json:"params,omitempty"`
 	Result Reading    `json:"result"`
+	// MoonVoid is set on a divination cast while the Moon is void of course.
+	MoonVoid *VoidPeriod `json:"moon_void,omitempty"`
+}
+
+// Text is the whole reading as front ends show it and the journal keeps it.
+func (e Envelope) Text() string {
+	s := e.Result.Text()
+	if v := e.MoonVoid; v != nil {
+		s += fmt.Sprintf("\n\nMoon void of course until %s UTC, then enters %s", v.End.Round(time.Minute).Format(vocStamp), v.Enters)
+	}
+	return s
 }
 
 // Run is the one trust boundary for both front ends: it rejects unknown
@@ -85,7 +99,11 @@ func (o Oracle) Run(v url.Values) (Envelope, error) {
 	if err != nil {
 		return Envelope{}, err
 	}
-	return Envelope{Oracle: o.Name, At: time.Now().UTC(), Params: url.Values(p), Result: r}, nil
+	env := Envelope{Oracle: o.Name, At: time.Now().UTC(), Params: url.Values(p), Result: r}
+	if o.Divination {
+		env.MoonVoid = voidAt(env.At)
+	}
+	return env, nil
 }
 
 type Params url.Values

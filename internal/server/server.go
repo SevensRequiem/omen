@@ -402,7 +402,7 @@ func (a *api) cast(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out := casting{Envelope: reading, Text: reading.Result.Text()}
+	out := casting{Envelope: reading, Text: reading.Text()}
 	if o.Record && a.store != nil {
 		if id, err := a.store.Add(r.Context(), reading); err != nil {
 			a.log.LogAttrs(r.Context(), slog.LevelWarn, "history write failed", slog.String("oracle", o.Name), slog.Any("err", err))

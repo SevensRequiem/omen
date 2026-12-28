@@ -94,9 +94,9 @@ func tuiEnv(cmd *cobra.Command) tui.Env {
 				return "", err
 			}
 			if warnings.Len() > 0 {
-				return env.Result.Text() + "\n\n" + strings.TrimSpace(warnings.String()), nil
+				return env.Text() + "\n\n" + strings.TrimSpace(warnings.String()), nil
 			}
-			return env.Result.Text(), nil
+			return env.Text(), nil
 		},
 	}
 	env.Status = func(ctx context.Context) tui.DaemonStatus {
@@ -220,7 +220,7 @@ func oracleCmd(o oracle.Oracle) *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(env)
 			}
-			text := env.Result.Text()
+			text := env.Text()
 			if h, ok := env.Result.(oracle.Hex); ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
 				if f, ok := out.(*os.File); ok {
 					if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {

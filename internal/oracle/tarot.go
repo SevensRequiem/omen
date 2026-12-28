@@ -93,7 +93,8 @@ Each card is reversed half the time unless --upright is set.`,
 			{Name: "spread", Short: "s", Default: "1", Usage: "spread `NAME` or card count (one, three, cross, celtic, 1-10)"},
 			{Name: "upright", Bool: true, Usage: "never reverse a card"},
 		},
-		Record: true,
+		Record:     true,
+		Divination: true,
 		Cast: func(p Params) (Reading, error) {
 			name, labels, n, err := resolveSpread(p.Str("spread"))
 			if err != nil {

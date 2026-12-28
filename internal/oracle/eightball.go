@@ -30,6 +30,7 @@ func init() {
 		Positional: "question",
 		Variadic:   true,
 		Record:     true,
+		Divination: true,
 		Cast: func(p Params) (Reading, error) {
 			q := strings.Join(p.All("question"), " ")
 			if len(q) > maxQuestion {

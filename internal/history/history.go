@@ -233,7 +233,7 @@ func (s *Store) Add(ctx context.Context, env oracle.Envelope) (int64, error) {
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO readings (at, oracle, params, result, text) VALUES (?, ?, ?, ?, ?)`,
-		env.At.UTC().Format(time.RFC3339Nano), env.Oracle, string(params), string(result), env.Result.Text())
+		env.At.UTC().Format(time.RFC3339Nano), env.Oracle, string(params), string(result), env.Text())
 	if err != nil {
 		return 0, fmt.Errorf("history add: %w", err)
 	}

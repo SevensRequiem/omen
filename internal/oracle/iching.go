@@ -90,7 +90,8 @@ hexagram when any line changes. No judgment text is included.`,
 		Params: []Param{
 			{Name: "method", Short: "m", Default: "coins", Usage: "casting `METHOD`: coins or yarrow"},
 		},
-		Record: true,
+		Record:     true,
+		Divination: true,
 		Cast: func(p Params) (Reading, error) {
 			method := p.Str("method")
 			if method != "coins" && method != "yarrow" {

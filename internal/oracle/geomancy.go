@@ -75,8 +75,9 @@ their side; the Nieces, the Witnesses and the Judge each add two figures
 (a line with an odd total is a single point, an even total a double). The
 Reconciler is the first Mother plus the Judge. Each figure carries its Latin
 name, meaning, element, planet and whether it is favourable.`,
-		Example: "  omen geomancy\n  omen geomancy --json",
-		Record:  true,
+		Example:    "  omen geomancy\n  omen geomancy --json",
+		Record:     true,
+		Divination: true,
 		Cast: func(Params) (Reading, error) {
 			var m [4][4]int
 			for i := range m {

@@ -54,7 +54,8 @@ turns merkstave (reversed) half the time unless --upright is set; nine runes
 			{Name: "count", Short: "n", Default: "1", Usage: "number of runes to draw, `COUNT` 1-9"},
 			{Name: "upright", Bool: true, Usage: "never reverse a rune"},
 		},
-		Record: true,
+		Record:     true,
+		Divination: true,
 		Cast: func(p Params) (Reading, error) {
 			n, err := p.Int("count", 1, 9)
 			if err != nil {

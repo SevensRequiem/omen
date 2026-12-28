@@ -25,9 +25,12 @@ divination
 | `omen runes [-n COUNT] [--upright]` | draw 1 to 9 Elder Futhark runes, no repeats. with 3, they read as Urd, Verdandi and Skuld | yes |
 | `omen geomancy` | cast the sixteen figures and the shield | yes |
 | `omen moon [DATE] [--south] [--classical]` | phase, illuminated fraction, tropical sign, age, the next new and full moon, and the void-of-course Moon, all in UTC. `DATE` is RFC3339 or `YYYY-MM-DD` (UTC), 1900 to 2100. `--south` draws the moon as seen from the Southern Hemisphere. `--classical` counts void-of-course aspects to the Sun through Saturn only | no |
+| `omen voc [DATE] [-n COUNT] [--classical]` | whether the Moon is void of course, and the next `COUNT` voids (1 to 100, default 5) with the sign entered and the last aspect, in UTC. `DATE` and `--classical` as for `moon` | no |
 | `omen sky [DATE]` | the sign and degree of the Sun, Moon, Mercury through Pluto and the North Node, retrogrades, and the aspects between them. `DATE` as for `moon`. alias `planets` | no |
 | `omen natal DATE [--tz ZONE] [--lat LAT --lon LON] [--houses SYSTEM]` | a natal chart: planets by sign, degree and house, Ascendant, Midheaven, the twelve cusps, aspects, and the element and modality balance. `DATE` is RFC3339, or `"YYYY-MM-DD HH:MM"` local to `ZONE` (an IANA zone, default `UTC`), or a bare date for an unknown birth time (local noon, no houses). `LAT` is north positive, `LON` east positive; without them there are no houses. `SYSTEM` is `placidus` (default), `whole` or `equal`. alias `chart` | no |
 | `omen transits DATE [--at WHEN] [natal flags]` | where the planets stand at `WHEN` (default now) and the aspects they make within 2° to the natal chart of `DATE` | no |
+
+`tarot`, `iching`, `runes`, `geomancy` and `8ball` add a line when they are cast while the Moon is void of course, and the history keeps it: `omen history --search "void of course"` finds them.
 
 lots
 
@@ -114,7 +117,7 @@ $ omen flip --json
 }
 ```
 
-`at` is UTC. `params` appears only when a parameter was given. The shape of `result` depends on the oracle. Run `--json` on the oracle to see its fields.
+`at` is UTC. `params` appears only when a parameter was given, and `moon_void` only on a divination cast while the Moon is void of course. History entries carry that in `text`. The shape of `result` depends on the oracle. Run `--json` on the oracle to see its fields.
 
 `omen history --json` prints an array of entries with `id`, `at`, `oracle`, `params`, `result` and `text`.
 
